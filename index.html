@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141d26">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Seedscape">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<title>Seedscape — Minecraft seed map, 3D terrain &amp; seed finder</title>
+<meta name="description" content="Explore any Minecraft Java or Bedrock seed: biomes, structures, strongholds and slime chunks for every version, in 2D or 3D. Find seeds by search or by sketching the world you want.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314202b'/%3E%3Cpath d='M4 22l7-8 5 5 4-4 8 7z' fill='%235fd08f'/%3E%3Ccircle cx='23' cy='9' r='3' fill='%23f2d64b'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+        <div class="brand"><span class="logo"></span><span>Seedscape</span></div>
+    <form class="seed-form" id="seedForm" autocomplete="off">
+      <label class="sr" for="seedInput">Seed</label>
+      <input id="seedInput" class="seed-input" placeholder="Seed (number or text)" spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="go">
+      <button type="button" class="icon-btn" id="randomSeed" title="Random seed">🎲</button>
+      <button type="submit" class="btn primary">Load</button>
+    </form>
+    <div class="controls" id="controls">
+    <div class="seg" id="editionSeg" role="tablist" aria-label="Edition">
+      <button data-ed="java" class="on">Java</button><button data-ed="bedrock">Bedrock</button>
+    </div>
+    <select id="versionSel" class="select" aria-label="Version"></select>
+    <div class="seg" id="dimSeg" role="tablist" aria-label="Dimension"></div>
+    <div class="seg" id="modeSeg" aria-label="View mode">
+      <button data-mode="2d" class="on">2D</button><button data-mode="3d">3D</button>
+    </div>
+    </div>
+    <button class="icon-btn" id="shareBtn" title="Copy link to this view">🔗</button>
+  </header>
+
+  <aside class="sidebar" id="sidebar">
+    <div class="sheet-handle" id="sheetHandle" aria-label="Drag to resize panel"><span></span></div>
+    <nav class="tabs" role="tablist">
+      <button data-tab="legend" class="on">Map</button>
+      <button data-tab="finder">Seed finder</button>
+      <button data-tab="sandbox">Sandbox</button>
+      <button data-tab="about">About</button>
+    </nav>
+    <section class="tab-panel on" data-panel="legend" id="legendPanel"></section>
+    <section class="tab-panel" data-panel="finder" id="finderPanel"></section>
+    <section class="tab-panel" data-panel="sandbox" id="sandboxPanel"></section>
+    <section class="tab-panel" data-panel="about" id="aboutPanel"></section>
+  </aside>
+
+  <main class="stage" id="stage">
+    <div class="view2d" id="view2d"><canvas id="mapCanvas"></canvas></div>
+    <div class="view3d hidden" id="view3d"></div>
+
+    <div class="banner hidden" id="banner"></div>
+    <div class="hud-tl" id="status"></div>
+    <div class="tooltip hidden" id="tooltip"></div>
+    <div class="popup hidden" id="popup"></div>
+
+    <div class="hud-br">
+      <div class="zoom-btns" id="zoomBtns">
+        <button id="zoomIn" aria-label="Zoom in">+</button><button id="zoomOut" aria-label="Zoom out">−</button>
+        <button id="zoomHome" aria-label="Go to origin" title="Go to 0, 0">⌂</button>
+      </div>
+    </div>
+    <div class="hud-bl">
+      <div class="coords" id="coords">X 0 · Z 0</div>
+      <div class="scalebar" id="scalebar"><span></span><em></em></div>
+    </div>
+
+    <div class="panel3d hidden" id="panel3d">
+      <div class="row"><label>Area</label>
+        <select id="t3Area" class="select sm">
+          <option value="1">1 km · finest</option>
+          <option value="2" selected>2 km</option>
+          <option value="4">4 km</option>
+          <option value="8">8 km · widest</option>
+        </select></div>
+      <div class="row"><label>Height ×<b id="t3ExagV">1.4</b></label><input type="range" id="t3Exag" min="0.6" max="3" step="0.1" value="1.4"></div>
+      <div class="row checks">
+        <label><input type="checkbox" id="t3Water" checked> Water / lava</label>
+        <label><input type="checkbox" id="t3Detail" checked> Surface detail</label>
+        <label><input type="checkbox" id="t3Flat"> Faceted</label>
+      </div>
+      <button class="btn primary wide" id="t3Rebuild">Rebuild at map centre</button>
+      <p class="fine" id="t3Note"></p>
+    </div>
+  </main>
+</div>
+<div class="boot" id="boot"><div class="spinner"></div><p>Starting world generator…</p></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
