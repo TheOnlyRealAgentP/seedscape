@@ -409,7 +409,26 @@ function tileLabels(t) {
   return out;
 }
 
+// Icons are painted once per (look, size, scale) into a small sprite and then copied: a blurred
+// shadow + path + text per marker cost ~25µs each, which added up to ~60ms a frame with thousands on screen.
+const sprites = new Map();
 export function drawIcon(ctx, def, x, y, size, colorOverride, selected) {
+  const k = ctx.getTransform().a || 1;
+  const key = `${def.key || def.glyph}|${def.color}|${def.shape}|${size}|${colorOverride || ''}|${selected ? 1 : 0}|${k}`;
+  let sp = sprites.get(key);
+  if (!sp) {
+    if (sprites.size > 600) sprites.clear();
+    const pad = 4, half = size / 2 + pad, px = Math.ceil(half * 2 * k);
+    const c = document.createElement('canvas'); c.width = c.height = px;
+    const g = c.getContext('2d'); g.scale(k, k);
+    paintIcon(g, def, half, half, size, colorOverride, selected);
+    sp = { c, half, w: px / k };
+    sprites.set(key, sp);
+  }
+  // snap to device pixels so copies stay as crisp as the original
+  ctx.drawImage(sp.c, Math.round((x - sp.half) * k) / k, Math.round((y - sp.half) * k) / k, sp.w, sp.w);
+}
+function paintIcon(ctx, def, x, y, size, colorOverride, selected) {
   const r = size / 2, col = colorOverride || def.color;
   ctx.save(); ctx.translate(x, y);
   ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;

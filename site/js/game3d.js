@@ -30,6 +30,7 @@ export class Game3D {
     this._ui(); this._input();
     new ResizeObserver(() => this.resize()).observe(container); this.resize();
     let last = performance.now();
+    this._lastM = new THREE.Matrix4(); this._lastP = new THREE.Matrix4(); this._lastDraw = 0; this._force = true;
     const tick = (t) => {
       requestAnimationFrame(tick);
       const dt = Math.min(0.1, (t - last) / 1000); last = t;
@@ -39,12 +40,19 @@ export class Game3D {
         if (!this.followMap(this.app.map)) return;
         if (this.ready && this.worldKey) this._stream();
       } else { this._move(dt); if (this.ready && this.worldKey) this._stream(); this._animate(t); }
+      // a still view only needs a refresh now and then (chunks arriving, beams pulsing):
+      // full frame rate while the camera moves, ~10 fps otherwise, which saves a lot of battery
+      const cam = this.camera; cam.updateMatrixWorld();
+      const still = !this._force && this._lastM.equals(cam.matrixWorld) && this._lastP.equals(cam.projectionMatrix) && this._lastN === this.world.children.length;
+      if (still && t - this._lastDraw < 100) return;
+      this._force = false; this._lastDraw = t; this._lastN = this.world.children.length;
+      this._lastM.copy(cam.matrixWorld); this._lastP.copy(cam.projectionMatrix);
       this.renderer.render(this.scene, this.camera);
     };
     requestAnimationFrame(tick);
   }
 
-  resize() { const r = this.el.getBoundingClientRect(); if (!r.width) return; this.renderer.setSize(r.width, r.height); this.camera.aspect = r.width / r.height; this.camera.updateProjectionMatrix(); }
+  resize() { const r = this.el.getBoundingClientRect(); if (!r.width) return; this._force = true; this.renderer.setSize(r.width, r.height); this.camera.aspect = r.width / r.height; this.camera.updateProjectionMatrix(); }
   setActive(a) { this.active = a; this.hud.classList.toggle('hidden', !a); if (a) this.resize(); else if (document.pointerLockElement === this.canvas) document.exitPointerLock(); }
 
   // ---------- data ----------
@@ -118,6 +126,7 @@ export class Game3D {
   /** Dock the canvas over the map (after `under`, transparent where nothing is loaded yet), or undock (null). */
   setOverhead(host, under) {
     if (!!host === !!this.overhead) return;
+    this._force = true;
     const c = this.canvas;
     if (host) {
       this.overhead = true;
@@ -143,7 +152,7 @@ export class Game3D {
   /** Camera straight down over the map's centre, scaled so the ground matches the map's zoom. */
   followMap(m) {
     if (!m.W || !m.H) return false;
-    if (this._ow !== m.W || this._oh !== m.H) { this._ow = m.W; this._oh = m.H; this.renderer.setSize(m.W, m.H); this.camera.aspect = m.W / m.H; }
+    if (this._ow !== m.W || this._oh !== m.H) { this._ow = m.W; this._oh = m.H; this._force = true; this.renderer.setSize(m.W, m.H); this.camera.aspect = m.W / m.H; }
     const fov = 30, b = m.bpp;
     let g = this.surfaceAt(m.cx, m.cz);
     if (g == null) g = this.dim === 0 ? 64 : this.dim === -1 ? 32 : 60;
@@ -320,12 +329,14 @@ export class Game3D {
   }
 
   setCut(y) {
+    this._force = true;
     this.cutY = y;
     this._lastStream = 0;
   }
   /** X-ray: natural ground becomes a faint skin so what's buried shows: 0 off, 1 ores and
    *  structures, 2 structures only. */
   setXray(mode) {
+    this._force = true;
     this.xray = Math.max(0, Math.min(2, +mode || 0));
     if (this.xrayEl) this.xrayEl.value = String(this.xray);
     this.hud?.classList.toggle('xray', this.xray > 0);
@@ -436,7 +447,7 @@ export class Game3D {
   }
   _input() {
     const c = this.canvas;
-    c.addEventListener('click', () => { if (!PERF.touch && document.pointerLockElement !== c) c.requestPointerLock?.(); c.focus(); });
+    c.addEventListener('click', () => { if (!PERF.touch && document.pointerLockElement !== c) c.requestPointerLock?.()?.catch?.(() => {}); c.focus(); });
     document.addEventListener('pointerlockchange', () => { this.hint.classList.toggle('hidden', document.pointerLockElement === c); });
     document.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement !== c) return;
