@@ -40,7 +40,7 @@ class App {
   constructor() {
     this.engine = new Engine();
     this.state = {
-      seed: '0', edition: 'java', mc: 0, dim: 0, large: 0, y: 63, shade: true, mode: '2d',
+      seed: '0', edition: 'java', mc: 0, dim: 0, large: 0, y: 63, shade: true, mode: '2d', style3d: 'game',
       overlays: { slime: false, grid: false }, structs: {}, points: { spawn: true, stronghold: true, gateway_ring: true },
     };
     for (const s of STRUCTURES) this.state.structs[s.key] = !s.off;
@@ -101,7 +101,7 @@ class App {
     this.renderLegend();
     this._updateBanner();
     this._syncHash();
-    if (s.mode === '3d' && this.view3d) this.build3D(false);
+    if (s.mode === '3d') this.setMode('3d');
     this.finder?.onWorldChange(); this.sandbox?.onWorldChange();
   }
 
@@ -122,6 +122,7 @@ class App {
     });
     $('versionSel').onchange = (e) => { this.state.mc = +e.target.value; this.applyWorld(); };
     $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.setMode(b.dataset.mode); });
+    $('style3dSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; this.state.style3d = b.dataset.s; this.setMode('3d'); });
     $('shareBtn').onclick = async () => { this._syncHash(true); try { await navigator.clipboard.writeText(location.href); this.flash('Link copied'); } catch { this.flash('Copy the address bar to share'); } };
     document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
       document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -155,18 +156,40 @@ class App {
     this.state.mode = mode;
     document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     $('view2d').classList.toggle('hidden', mode !== '2d'); $('view3d').classList.toggle('hidden', mode !== '3d');
-    $('panel3d').classList.toggle('hidden', mode !== '3d'); $('zoomBtns').classList.toggle('hidden', mode !== '2d');
-    $('scalebar').classList.toggle('hidden', mode !== '2d');
+    const relief = mode === '3d' && this.state.style3d === 'relief';
+    $('panel3d').classList.toggle('hidden', !relief); $('zoomBtns').classList.toggle('hidden', mode !== '2d');
+    $('scalebar').classList.toggle('hidden', mode !== '2d'); $('coords').classList.toggle('hidden', mode === '3d' && !relief);
+    $('style3dSeg').classList.toggle('hidden', mode !== '3d');
+    document.querySelectorAll('#style3dSeg button').forEach(b => b.classList.toggle('on', b.dataset.s === this.state.style3d));
     this.hidePopup(); $('tooltip').classList.add('hidden');
     this.map.visible = mode === '2d'; this.map.invalidate();
-    if (mode === '3d') this._ensure3D().then(() => { this.view3d.setActive(true); if (!this.view3d.patches?.length || this._3dKey !== this.worldKey) this.build3D(false); });
-    else if (this.view3d) this.view3d.setActive(false);
+    if (mode === '3d' && !relief) {
+      this.view3d?.setActive(false); this.view3d?.renderer.domElement.classList.add('hidden');
+      this._ensureGame().then(async (g) => {
+        g.renderer.domElement.classList.remove('hidden'); g.setActive(true);
+        const ok = await g.enter(this.map.cx, this.map.cz);
+        if (!ok && this.state.mode === '3d') { this.flash('Couldn\'t load Minecraft\'s data (offline?). Showing the relief view.'); this.state.style3d = 'relief'; this.setMode('3d'); }
+      });
+    } else if (relief) {
+      this.game?.setActive(false); this.game?.renderer.domElement.classList.add('hidden');
+      this._ensure3D().then(() => { this.view3d.renderer.domElement.classList.remove('hidden'); this.view3d.setActive(true); if (!this.view3d.patches?.length || this._3dKey !== this.worldKey) this.build3D(false); });
+    } else { this.view3d?.setActive(false); this.game?.setActive(false); }
     this._syncHash();
   }
 
   // ---------- 3D ----------
-  async _ensure3D() {
-    if (this.view3d) return;
+  _ensureGame() {
+    if (!this._gameP) this._gameP = (async () => {
+      $('status').textContent = 'Loading 3D engine…';
+      const { Game3D } = await import('./game3d.js');
+      this.game = new Game3D($('view3d'), this);
+      $('status').textContent = '';
+      return this.game;
+    })();
+    return this._gameP;
+  }
+  _ensure3D() { return this._reliefP || (this._reliefP = this._makeRelief()); }
+  async _makeRelief() {
     $('status').textContent = 'Loading 3D engine…';
     const { View3D } = await import('./view3d.js');
     this.view3d = new View3D($('view3d'), this);
@@ -373,7 +396,11 @@ class App {
     if (r.strongholds?.length) { const n = r.strongholds[0]; bits.push(`Nearest stronghold ${n[0]}, ${n[1]}`); }
     this.worldInfoEl.textContent = bits.join(' · ');
   }
-  _refresh3DMarkers() { if (this.state.mode === '3d' && this.view3d) this.build3D(true); }
+  _refresh3DMarkers() {
+    if (this.state.mode !== '3d') return;
+    if (this.state.style3d === 'relief') { if (this.view3d) this.build3D(true); }
+    else if (this.game) this.game._markersAt = null;
+  }
   onCounts(counts) {
     if (!this.countEls) return;
     for (const [k, e] of Object.entries(this.countEls)) {
@@ -418,6 +445,7 @@ class App {
     if (h.has('large')) s.large = +h.get('large') ? 1 : 0;
     if (h.has('y')) s.y = +h.get('y');
     s.mode = h.get('m') === '3d' ? '3d' : '2d';
+    s.style3d = h.get('s3') === 'relief' ? 'relief' : 'game';
     const x = +h.get('x') || 0, z = +h.get('z') || 0, zoom = h.has('zoom') ? +h.get('zoom') : 1;
     this.map.setView(x, z, zoom);
   }
@@ -428,6 +456,7 @@ class App {
     if (s.large && !this.bedrock) h.set('large', 1);
     if (s.y !== 63) h.set('y', s.y);
     if (s.mode === '3d') h.set('m', '3d');
+    if (s.style3d === 'relief') h.set('s3', 'relief');
     const nh = '#' + h.toString();
     if (nh !== location.hash || force) { this._ownHash = nh; history.replaceState(null, '', nh); }
   }
@@ -439,7 +468,7 @@ class App {
       <p><b>Java:</b> biomes, structures, strongholds, spawn and slime chunks come from <a href="https://github.com/Cubitect/cubiomes" target="_blank" rel="noopener">cubiomes</a>, a faithful re-implementation of Java world generation, compiled to WebAssembly. It covers Beta 1.7 through 1.21.4. Later versions use the newest generator, which still matches as long as Mojang hasn't changed world generation.</p>
       <p><b>Bedrock:</b> from 1.18 on, Bedrock overworld biomes and terrain shape match Java's for the same seed. Structure positions use Bedrock's own placement (a Mersenne Twister per region, with a per-structure salt). This site re-implements that independently. It was checked against reference coordinates: 0 mismatches in 300,000 random placements against an open-source reference, and an exact match on 9 of 9 recorded Bedrock structures. Each structure has a badge:</p>
       <p><span class="badge verified">verified</span> matches in-game or recorded coordinates · <span class="badge agreed">agreed</span> three independent tools agree on placement, but biome checks near edges may differ · <span class="badge inferred">inferred</span> one rule is inferred, not confirmed (how a nether complex picks fortress or bastion, and the End City distance rule).</p>
-      <p><b>3D:</b> overworld heights are the generator's terrain-shape estimate, without caves or overhangs. End heights use the real End noise. The Nether has no open surface, so its 3D terrain is only illustrative.</p>
+      <p><b>3D, Game world:</b> real terrain from Minecraft's own world generation (caves, cliffs, aquifers, surface layers), built from the game's data and textures that your browser downloads straight from Mojang. Nothing from the game is hosted here, and the files are cached on your device after the first visit. Generation runs through <a href="https://github.com/misode/deepslate" target="_blank" rel="noopener">deepslate</a>, with cubiomes biomes. Terrain is from the latest Java release. Trees, ores and structure buildings aren't generated; structures show as beacons. Bedrock 1.18+ terrain uses the same generator. <b>Relief:</b> a quick smooth overview with optional cosmetic detail.</p>
       <h4>Seed finder &amp; sandbox</h4>
       <p>Seeds are tested by brute force on every CPU core. A world can't be run backwards from a sketch, so the sandbox scores random seeds against your drawing and keeps the closest matches. "Both editions" only accepts a seed if its structures land where you asked in Java <i>and</i> in Bedrock.</p>
       <h4>On phones</h4>

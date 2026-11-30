@@ -400,15 +400,26 @@ function jobSearch(j) {
 }
 
 // ---------- dispatch ----------
-const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch };
+// real terrain lives in its own module, loaded only when the 3D world view is used
+let RG = null;
+const rgCtx = {
+  get ex() { return ex; },
+  ensure: (j) => ensure(j),
+  biomeName: (id) => cstr(ex.ss_biome_name(cur.mc > 0 ? cur.mc : ex.ss_newest(), id)) || 'plains',
+};
+async function jobWgInit(j) { RG = RG || await import('./realgen.js'); return RG.wgInit(rgCtx, j); }
+async function jobChunk(j) { RG = RG || await import('./realgen.js'); return RG.chunk(rgCtx, j); }
+
+const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk };
 
 self.onmessage = async (e) => {
   const { id, type, job, module } = e.data;
   if (type === 'boot') { await boot(module); self.postMessage({ id, ok: true }); return; }
   try {
-    const res = handlers[type](job);
-    const transfer = [];
-    for (const k of ['buf', 'heights', 'ids']) if (res && res[k] instanceof ArrayBuffer) transfer.push(res[k]);
+    const res = await handlers[type](job);
+    const transfer = res && res.__transfer ? res.__transfer : [];
+    if (res && res.__transfer) delete res.__transfer;
+    else for (const k of ['buf', 'heights', 'ids']) if (res && res[k] instanceof ArrayBuffer) transfer.push(res[k]);
     if (res && res.grid) transfer.push(res.grid.buffer);
     self.postMessage({ id, ok: true, res }, transfer);
   } catch (err) {

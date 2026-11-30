@@ -1,0 +1,377 @@
+// In-game style 3D: real Minecraft terrain (generated in workers from Mojang's data),
+// streamed chunk by chunk around a free-flying camera, with the game's own block textures.
+import * as THREE from 'three';
+import { loadGameData, worldgenPayload, biomeTints, blockTexture } from './mojang.js';
+import { STRUCTURES, WORLD_POINTS } from './data.js';
+import { drawIcon } from './map2d.js';
+import { PERF } from './perf.js';
+
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+
+export class Game3D {
+  constructor(container, app) {
+    this.app = app; this.el = container;
+    this.renderer = new THREE.WebGLRenderer({ antialias: !PERF.touch, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(PERF.pixelRatio3d, window.devicePixelRatio || 1));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(this.renderer.domElement);
+    this.canvas = this.renderer.domElement; this.canvas.tabIndex = 0; this.canvas.style.outline = 'none';
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(70, 1, 0.1, 2000);
+    this.camera.rotation.order = 'YXZ';
+    this.world = new THREE.Group(); this.scene.add(this.world);
+    this.markerGroup = new THREE.Group(); this.scene.add(this.markerGroup);
+    this.chunks = new Map(); this.inflight = new Set(); this.mats = new Map(); this.texCache = new Map();
+    this.yaw = 0; this.pitch = -0.35; this.keys = new Set(); this.speed = 20;
+    this.renderDist = PERF.touch ? (PERF.low ? 5 : 7) : 10;
+    this.active = false; this.ready = false; this.epoch = 0;
+    this._ui(); this._input();
+    new ResizeObserver(() => this.resize()).observe(container); this.resize();
+    let last = performance.now();
+    const tick = (t) => {
+      requestAnimationFrame(tick);
+      const dt = Math.min(0.1, (t - last) / 1000); last = t;
+      if (!this.active || document.hidden) return;
+      this._move(dt); this._stream(); this._animate(t);
+      this.renderer.render(this.scene, this.camera);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  resize() { const r = this.el.getBoundingClientRect(); if (!r.width) return; this.renderer.setSize(r.width, r.height); this.camera.aspect = r.width / r.height; this.camera.updateProjectionMatrix(); }
+  setActive(a) { this.active = a; this.hud.classList.toggle('hidden', !a); if (a) this.resize(); else if (document.pointerLockElement === this.canvas) document.exitPointerLock(); }
+
+  // ---------- data ----------
+  async init() {
+    if (this.ready) return true;
+    if (this._initP) return this._initP;
+    this._initP = (async () => {
+      this.status('Preparing Minecraft data…');
+      try {
+        this.data = await loadGameData((s) => this.status(s));
+        const payload = worldgenPayload(this.data);
+        this.tints = await biomeTints(this.data, payload);
+        this.status('Starting world generator…');
+        await Promise.all(this.app.engine.workers.map(() => this.app.engine.run('wgInit', { payload, tints: this.tints }, { priority: -1000 })));
+        this.version = this.data.version; this.ready = true; this.status('');
+        return true;
+      } catch (e) {
+        console.error(e); this.error = e; this.status('');
+        return false;
+      }
+    })();
+    return this._initP;
+  }
+
+  material(key) {
+    let m = this.mats.get(key);
+    if (m) return m;
+    const water = key === 'water_still', lava = key === 'lava_still';
+    m = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: water, opacity: water ? 0.72 : 1, depthWrite: !water, side: water ? THREE.DoubleSide : THREE.FrontSide });
+    this.mats.set(key, m);
+    this._texture(key).then(t => { m.map = t; m.needsUpdate = true; });
+    if (lava) m.color = new THREE.Color(1.3, 1.3, 1.3);
+    return m;
+  }
+  async _texture(key) {
+    const bytes = blockTexture(this.data, key);
+    const cv = document.createElement('canvas');
+    if (bytes) {
+      try {
+        const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const s = bmp.width; cv.width = cv.height = s; // animated strips: first frame
+        cv.getContext('2d').drawImage(bmp, 0, 0, s, s, 0, 0, s, s);
+      } catch { bytes && (cv.width = 0); }
+    }
+    if (!bytes || !cv.width) { // unknown block: neutral speckle
+      cv.width = cv.height = 16; const c = cv.getContext('2d');
+      for (let i = 0; i < 256; i++) { const v = 110 + ((i * 2654435761) >>> 24) % 40; c.fillStyle = `rgb(${v},${v},${v})`; c.fillRect(i % 16, i >> 4, 1, 1); }
+    }
+    const t = new THREE.CanvasTexture(cv);
+    t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestMipmapLinearFilter; t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = PERF.touch ? 2 : 8;
+    return t;
+  }
+
+  // ---------- world lifecycle ----------
+  async enter(cx, cz) {
+    const ok = await this.init();
+    if (!ok) return false;
+    const key = this.app.worldKey + '|' + this.version;
+    if (key !== this.worldKey) { this.clear(); this.worldKey = key; }
+    const s = this.app.state;
+    this.dim = s.dim;
+    const sky = s.dim === 0 ? 0x78a7ff : s.dim === -1 ? 0x330808 : 0x0b0614;
+    this.scene.background = new THREE.Color(sky);
+    this.fogColor = new THREE.Color(s.dim === 0 ? 0xc0d8ff : sky);
+    this.scene.fog = new THREE.Fog(this.fogColor, this.renderDist * 16 * 0.55, this.renderDist * 16 * 0.98);
+    this.camera.far = this.renderDist * 16 * 1.2; this.camera.updateProjectionMatrix();
+    this.teleport(cx, cz);
+    this._markersAt = null;
+    return true;
+  }
+  clear() {
+    this.epoch++;
+    for (const c of this.chunks.values()) this._dispose(c.group);
+    this.chunks.clear(); this.inflight.clear();
+    for (const o of [...this.markerGroup.children]) { this.markerGroup.remove(o); o.material?.dispose(); o.geometry?.dispose(); }
+    this.markers = [];
+  }
+  _dispose(g) { this.world.remove(g); g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+
+  teleport(x, z) {
+    this.camera.position.set(x, 140, z);
+    this._pendingDrop = true; // drop to a nice height once the centre chunk arrives
+    this.pitch = -0.45; this.yaw = this.yaw || 0;
+    this._applyLook();
+    this._markersAt = null;
+  }
+
+  surfaceAt(x, z) {
+    const c = this.chunks.get(`${Math.floor(x / 16)},${Math.floor(z / 16)}`);
+    if (!c) return null;
+    return c.heights[((Math.floor(z) & 15) << 4) | (Math.floor(x) & 15)];
+  }
+
+  _stream() {
+    const now = performance.now();
+    if (now - (this._lastStream || 0) < 150) return;
+    this._lastStream = now;
+    const R = this.renderDist, p = this.camera.position;
+    const ccx = Math.floor(p.x / 16), ccz = Math.floor(p.z / 16);
+    // unload far chunks
+    for (const [k, c] of this.chunks) if (Math.hypot(c.cx - ccx, c.cz - ccz) > R + 2) { this._dispose(c.group); this.chunks.delete(k); }
+    // request missing chunks, nearest first, favouring the view direction
+    const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
+    const want = [];
+    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
+      const d = Math.hypot(dx, dz); if (d > R) continue;
+      const cx = ccx + dx, cz = ccz + dz, k = `${cx},${cz}`;
+      if (this.chunks.has(k) || this.inflight.has(k)) continue;
+      const dot = d > 0 ? (dx * fwd.x + dz * fwd.z) / (d * Math.hypot(fwd.x, fwd.z) || 1) : 1;
+      want.push({ cx, cz, k, score: d - dot * 2.5 });
+    }
+    want.sort((a, b) => a.score - b.score);
+    const limit = this.app.engine.size * 2;
+    const ep = this.epoch, base = this.app.genParams();
+    for (const w of want) {
+      if (this.inflight.size >= limit) break;
+      this.inflight.add(w.k);
+      this.app.engine.run('chunk', { ...base, cx: w.cx, cz: w.cz, netherCut: 100 }, {
+        priority: -200 + w.score,
+        alive: () => ep === this.epoch && Math.hypot(w.cx - Math.floor(this.camera.position.x / 16), w.cz - Math.floor(this.camera.position.z / 16)) <= R + 1,
+      }).then(r => { this.inflight.delete(w.k); if (ep === this.epoch) this._addChunk(r); })
+        .catch(e => { this.inflight.delete(w.k); if (!e.cancelled) console.warn('chunk', e); });
+    }
+    const loaded = this.chunks.size, total = Math.round(Math.PI * R * R);
+    this.loadEl.textContent = loaded < total * 0.9 ? `Loading terrain ${Math.round(100 * loaded / total)}%` : '';
+    this._updateMarkers();
+  }
+
+  _addChunk(r) {
+    const g = new THREE.Group(); g.position.set(r.cx * 16, 0, r.cz * 16);
+    for (const [key, m] of Object.entries(r.meshes)) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.p), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(m.uv), 2));
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(m.c), 3));
+      geo.setIndex(new THREE.BufferAttribute(new Uint32Array(m.i), 1));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, this.material(key));
+      if (key === 'water_still') mesh.renderOrder = 1;
+      g.add(mesh);
+    }
+    const heights = new Int16Array(r.heights);
+    const k = `${r.cx},${r.cz}`;
+    const old = this.chunks.get(k); if (old) this._dispose(old.group);
+    this.chunks.set(k, { group: g, heights, cx: r.cx, cz: r.cz });
+    this.world.add(g);
+    if (this._pendingDrop) {
+      const p = this.camera.position, h = this.surfaceAt(p.x, p.z);
+      if (h != null) { p.y = Math.max(h, this.dim === 0 ? 63 : h) + 35; this._pendingDrop = false; }
+    }
+    for (const m of this.markers || []) if (!m.grounded) this._groundMarker(m);
+  }
+
+  // ---------- structures as beacons ----------
+  _updateMarkers() {
+    const p = this.camera.position, R = this.renderDist * 16;
+    if (this._markersAt && Math.hypot(p.x - this._markersAt[0], p.z - this._markersAt[1]) < R * 0.4) return;
+    this._markersAt = [p.x, p.z];
+    const app = this.app, s = app.state, ep = this.epoch;
+    const size = Math.ceil(R * 2.4 / 512) * 512 + 512, x0 = Math.floor((p.x - size / 2) / 512) * 512, z0 = Math.floor((p.z - size / 2) / 512) * 512;
+    const defs = STRUCTURES.filter(d => d.dim === s.dim && s.structs[d.key] && app.structAvailable(d));
+    Promise.allSettled(defs.map(d => app.engine.run('structs', { ...app.genParams(), stype: d.t, x0, z0, size }, { priority: -1000 })
+      .then(r => r.list.map(q => ({ def: d, x: q[0] + 8, z: q[1] + 8, extra: q[2] })))))
+      .then(res => {
+        if (ep !== this.epoch) return;
+        const items = res.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+        const wp = app.map.worldPts.get(app.worldKey);
+        if (wp && wp !== 'loading') {
+          if (s.dim === 0 && wp.spawn && s.points.spawn) items.push({ def: WORLD_POINTS[0], x: wp.spawn[0], z: wp.spawn[1] });
+          if (s.dim === 0 && wp.strongholds && s.points.stronghold) for (const q of wp.strongholds) items.push({ def: WORLD_POINTS[1], x: q[0], z: q[1] });
+        }
+        this._setMarkers(items);
+      });
+  }
+  _setMarkers(items) {
+    for (const o of [...this.markerGroup.children]) { this.markerGroup.remove(o); o.geometry?.dispose(); }
+    this.markers = [];
+    const icons = new Map();
+    for (const it of items) {
+      const key = it.def.key + (it.extra ? 'z' : '');
+      let mat = icons.get(key);
+      if (!mat) {
+        const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+        drawIcon(cv.getContext('2d'), it.def, 32, 32, 50, it.extra ? '#7d8b6a' : null);
+        const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+        mat = { icon: new THREE.SpriteMaterial({ map: t, depthTest: false, fog: false, sizeAttenuation: false }),
+          beam: new THREE.MeshBasicMaterial({ color: new THREE.Color(it.def.color), transparent: true, opacity: 0.45, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }) };
+        icons.set(key, mat);
+      }
+      const sp = new THREE.Sprite(mat.icon); sp.scale.set(0.045, 0.045, 1); sp.renderOrder = 10;
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1, 0.6), mat.beam);
+      const m = { ...it, sp, beam, grounded: false };
+      sp.userData.marker = m; beam.userData.marker = m;
+      this.markerGroup.add(sp, beam);
+      this._groundMarker(m);
+      this.markers.push(m);
+    }
+  }
+  _groundMarker(m) {
+    const h = this.surfaceAt(m.x, m.z);
+    const y0 = h != null ? h + 1 : (this.dim === 0 ? 64 : 40);
+    m.grounded = h != null;
+    const top = y0 + 48;
+    m.beam.position.set(m.x, (y0 + top) / 2, m.z); m.beam.scale.set(1, top - y0, 1);
+    m.sp.position.set(m.x, top + 2, m.z);
+  }
+
+  _animate(t) {
+    // gently pulse beams; show what the crosshair points at
+    const pulse = 0.35 + 0.15 * Math.sin(t / 400);
+    for (const m of this.markers || []) m.beam.material.opacity = pulse;
+    if (t - (this._lastPick || 0) > 120) { this._lastPick = t; this._pickCenter(); }
+    const p = this.camera.position;
+    // camera looks along (-sin yaw, -cos yaw); Minecraft north is -Z
+    const a = Math.atan2(-Math.sin(this.yaw), Math.cos(this.yaw));
+    const dir = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8];
+    this.posEl.textContent = `X ${Math.floor(p.x)} · Y ${Math.floor(p.y)} · Z ${Math.floor(p.z)} · facing ${dir} · ${this.speed} b/s`;
+  }
+  _pickCenter() {
+    if (!this.markers?.length) { this.targetEl.textContent = ''; return; }
+    // nearest marker to the screen centre
+    let best = null, bd = 0.06;
+    const v = new THREE.Vector3();
+    for (const m of this.markers) {
+      v.copy(m.sp.position).project(this.camera);
+      if (v.z > 1) continue;
+      const d = Math.hypot(v.x, v.y * (1 / this.camera.aspect));
+      if (d < bd) { bd = d; best = m; }
+    }
+    this.target = best;
+    this.targetEl.innerHTML = best ? `<b>${best.def.name}${best.extra ? ' (zombie)' : ''}</b> ${best.x}, ${best.z} · ${Math.round(Math.hypot(best.x - this.camera.position.x, best.z - this.camera.position.z))} blocks` : '';
+  }
+
+  // ---------- movement & input ----------
+  _applyLook() { this.camera.rotation.set(this.pitch, this.yaw, 0); }
+  _move(dt) {
+    const k = this.keys, f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) + this.joy.y;
+    const r = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) + this.joy.x;
+    const u = (k.has('Space') || this.btnUp ? 1 : 0) - (k.has('ShiftLeft') || k.has('ShiftRight') || this.btnDown ? 1 : 0);
+    if (!f && !r && !u) return;
+    const sp = this.speed * (k.has('ControlLeft') || k.has('ControlRight') ? 2.5 : 1) * dt;
+    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+    const p = this.camera.position;
+    p.x += (-sy * f + cy * r) * sp; p.z += (-cy * f - sy * r) * sp; p.y += u * sp;
+    p.y = Math.max(-70, Math.min(420, p.y));
+    this._pendingDrop = false;
+  }
+  _input() {
+    const c = this.canvas;
+    c.addEventListener('click', () => { if (!PERF.touch && document.pointerLockElement !== c) c.requestPointerLock?.(); c.focus(); });
+    document.addEventListener('pointerlockchange', () => { this.hint.classList.toggle('hidden', document.pointerLockElement === c); });
+    document.addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement !== c) return;
+      this.yaw -= e.movementX * 0.0025; this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - e.movementY * 0.0025)); this._applyLook();
+    });
+    // drag-to-look without pointer lock (desktop fallback)
+    let drag = null;
+    c.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && document.pointerLockElement !== c) drag = { x: e.clientX, y: e.clientY }; });
+    window.addEventListener('pointermove', (e) => { if (!drag) return; this.yaw -= (e.clientX - drag.x) * 0.004; this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - (e.clientY - drag.y) * 0.004)); drag = { x: e.clientX, y: e.clientY }; this._applyLook(); });
+    window.addEventListener('pointerup', () => { drag = null; });
+    window.addEventListener('keydown', (e) => {
+      if (!this.active || e.target.closest?.('input, select, textarea')) return;
+      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) { this.keys.add(e.code); e.preventDefault(); }
+      if (e.code === 'KeyF') this.flyToTarget();
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
+    c.addEventListener('wheel', (e) => { e.preventDefault(); this.speed = Math.max(4, Math.min(120, Math.round(this.speed * (e.deltaY > 0 ? 0.85 : 1.18)))); }, { passive: false });
+    // touch: left half = move joystick, right half = look
+    this.joy = { x: 0, y: 0 };
+    const touches = new Map();
+    c.addEventListener('touchstart', (e) => {
+      for (const t of e.changedTouches) touches.set(t.identifier, { x0: t.clientX, y0: t.clientY, x: t.clientX, y: t.clientY, left: t.clientX < c.getBoundingClientRect().left + c.clientWidth / 2 });
+      e.preventDefault();
+    }, { passive: false });
+    c.addEventListener('touchmove', (e) => {
+      for (const t of e.changedTouches) {
+        const s = touches.get(t.identifier); if (!s) continue;
+        if (s.left) { this.joy.x = Math.max(-1, Math.min(1, (t.clientX - s.x0) / 60)); this.joy.y = Math.max(-1, Math.min(1, -(t.clientY - s.y0) / 60)); this._joyDot(s, t); }
+        else { this.yaw -= (t.clientX - s.x) * 0.006; this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - (t.clientY - s.y) * 0.006)); this._applyLook(); }
+        s.x = t.clientX; s.y = t.clientY;
+      }
+      e.preventDefault();
+    }, { passive: false });
+    const end = (e) => { for (const t of e.changedTouches) { const s = touches.get(t.identifier); if (s?.left) { this.joy.x = this.joy.y = 0; this.joyEl.classList.add('hidden'); } touches.delete(t.identifier); } };
+    c.addEventListener('touchend', end); c.addEventListener('touchcancel', end);
+  }
+  _joyDot(s, t) {
+    const r = this.el.getBoundingClientRect();
+    this.joyEl.classList.remove('hidden');
+    this.joyEl.style.left = (s.x0 - r.left - 50) + 'px'; this.joyEl.style.top = (s.y0 - r.top - 50) + 'px';
+    this.joyEl.firstChild.style.transform = `translate(${this.joy.x * 30}px, ${-this.joy.y * 30}px)`;
+  }
+  flyToTarget() {
+    const m = this.target; if (!m) return;
+    const p = this.camera.position, h = this.surfaceAt(m.x, m.z) ?? 64;
+    const dx = m.x - p.x, dz = m.z - p.z, d = Math.hypot(dx, dz) || 1;
+    p.set(m.x - dx / d * 40, h + 30, m.z - dz / d * 40);
+    this.yaw = Math.atan2(-dx, -dz); this.pitch = -0.5; this._applyLook();
+  }
+
+  // ---------- HUD ----------
+  status(t) { if (this.loadEl) this.loadEl.textContent = t; }
+  _ui() {
+    const hud = this.hud = el('div', 'g3d-hud hidden');
+    hud.innerHTML = `
+      <div class="g3d-cross"></div>
+      <div class="g3d-target" data-r="target"></div>
+      <div class="g3d-load" data-r="load"></div>
+      <div class="g3d-pos" data-r="pos"></div>
+      <div class="g3d-hint" data-r="hint">${PERF.touch ? 'Left thumb: move · right thumb: look · ▲▼ fly up/down' : 'Click to look around · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Space</kbd>/<kbd>Shift</kbd> up/down · <kbd>Ctrl</kbd> faster · scroll = speed · <kbd>F</kbd> fly to the structure in your sights · <kbd>Esc</kbd> release'}</div>
+      <div class="g3d-btns">
+        <button data-r="up" aria-label="Fly up">▲</button><button data-r="down" aria-label="Fly down">▼</button>
+      </div>
+      <div class="g3d-joy hidden" data-r="joy"><span></span></div>
+      <div class="g3d-panel">
+        <label>View distance <select data-r="dist"></select></label>
+        <button class="btn" data-r="birds">Bird's-eye</button>
+        <button class="btn" data-r="center">Map centre</button>
+        <button class="btn" data-r="go" title="Fly to the structure in your sights (F)">Go to target</button>
+      </div>`;
+    this.el.appendChild(hud);
+    const q = (r) => hud.querySelector(`[data-r="${r}"]`);
+    this.targetEl = q('target'); this.loadEl = q('load'); this.posEl = q('pos'); this.hint = q('hint'); this.joyEl = q('joy');
+    const dist = q('dist');
+    for (const d of [4, 6, 8, 10, 12, 16, 20]) { const o = document.createElement('option'); o.value = d; o.textContent = `${d} chunks`; dist.append(o); }
+    dist.value = this.renderDist;
+    dist.onchange = () => { this.renderDist = +dist.value; this.scene.fog.near = this.renderDist * 16 * 0.55; this.scene.fog.far = this.renderDist * 16 * 0.98; this.camera.far = this.renderDist * 16 * 1.2; this.camera.updateProjectionMatrix(); this._markersAt = null; };
+    q('birds').onclick = () => { this.camera.position.y = Math.max(this.camera.position.y, this.dim === 0 ? 230 : 150); this.pitch = -1.1; this._applyLook(); };
+    q('center').onclick = () => this.teleport(this.app.map.cx, this.app.map.cz);
+    q('go').onclick = () => this.flyToTarget();
+    const hold = (b, prop) => { b.addEventListener('pointerdown', (e) => { this[prop] = true; e.preventDefault(); }); for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { this[prop] = false; }); };
+    hold(q('up'), 'btnUp'); hold(q('down'), 'btnDown');
+  }
+}
