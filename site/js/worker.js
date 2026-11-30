@@ -400,18 +400,22 @@ function jobSearch(j) {
 }
 
 // ---------- dispatch ----------
-// real terrain lives in its own module, loaded only when the 3D world view is used
-let RG = null;
-const rgCtx = {
-  get ex() { return ex; },
-  ensure: (j) => ensure(j),
-  biomeName: (id) => cstr(ex.ss_biome_name(cur.mc > 0 ? cur.mc : ex.ss_newest(), id)) || 'plains',
-};
-async function jobWgInit(j) { RG = RG || await import('./realgen.js'); return RG.wgInit(rgCtx, j); }
-async function jobChunk(j) { RG = RG || await import('./realgen.js'); return RG.chunk(rgCtx, j); }
-async function jobLayout(j) { RG = RG || await import('./realgen.js'); return RG.layout(rgCtx, j); }
+// the 3D world (terrain, structures, meshing) is the Rust engine, loaded only when used
+let RS = null;
+const rs = async () => RS || (RS = await import('./rsengine.js'));
+async function jobWgInit(j) { return (await rs()).engineInit(j); }
+async function jobChunk(j) { return (await rs()).engineChunk(j); }
+async function jobLayout(j) { return (await rs()).engineLayout(j); }
+// debug/compare: biome from the Rust engine and from cubiomes at the same block
+async function jobBiomeProbe(j) {
+  ensure(j);
+  const c = ex.ss_biome_at(4, j.x >> 2, j.y >> 2, j.z >> 2);
+  const r = (await rs()).engineBiome(j).id;
+  return { cubiomes: rgName(c), rust: rgName(r) };
+}
+const rgName = (id) => cstr(ex.ss_biome_name(cur.mc > 0 ? cur.mc : ex.ss_newest(), id)) || String(id);
 
-const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk, layout: jobLayout };
+const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk, layout: jobLayout, biomeProbe: jobBiomeProbe };
 
 self.onmessage = async (e) => {
   const { id, type, job, module } = e.data;

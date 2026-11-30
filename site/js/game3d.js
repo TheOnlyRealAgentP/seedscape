@@ -1,7 +1,7 @@
 // In-game style 3D: real Minecraft terrain (generated in workers from Mojang's data),
 // streamed chunk by chunk around a free-flying camera, with the game's own block textures.
 import * as THREE from 'three';
-import { loadGameData, worldgenPayload, biomeTints, buildAtlas, structurePayload } from './mojang.js';
+import { loadGameData, biomeInfo, biomeTints, buildAtlas, engineBundle } from './mojang.js';
 import { STRUCTURES, WORLD_POINTS } from './data.js';
 import { drawIcon } from './map2d.js';
 import { PERF } from './perf.js';
@@ -34,7 +34,7 @@ export class Game3D {
       requestAnimationFrame(tick);
       const dt = Math.min(0.1, (t - last) / 1000); last = t;
       if (!this.active || document.hidden) return;
-      this._move(dt); this._stream(); this._animate(t);
+      this._move(dt); if (this.ready && this.worldKey) this._stream(); this._animate(t);
       this.renderer.render(this.scene, this.camera);
     };
     requestAnimationFrame(tick);
@@ -51,14 +51,14 @@ export class Game3D {
       this.status('Preparing Minecraft data…');
       try {
         this.data = await loadGameData((s) => this.status(s));
-        const payload = worldgenPayload(this.data);
-        this.tints = await biomeTints(this.data, payload);
+        this.tints = await biomeTints(this.data, biomeInfo(this.data));
         this.status('Preparing block textures…');
         const atlas = await buildAtlas(this.data);
         this._makeMaterials(atlas.canvas);
-        const structures = structurePayload(this.data);
-        this.status('Starting world generator…');
-        await this.app.engine.broadcast('wgInit', { payload, tints: this.tints, models: atlas.models, structures }, { priority: -1000 });
+        this.status('Starting the world engine…');
+        const module = await WebAssembly.compileStreaming(fetch('engine.wasm')).catch(async () => WebAssembly.compile(await (await fetch('engine.wasm')).arrayBuffer()));
+        const { bundle, files } = engineBundle(this.data, this.tints, atlas.models);
+        await this.app.engine.broadcast('wgInit', { module, version: this.data.version, bundle, files }, { priority: -1000 });
         this.version = this.data.version; this.ready = true; this.status('');
         return true;
       } catch (e) {

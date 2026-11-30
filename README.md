@@ -8,12 +8,19 @@ Minecraft seed map in the browser: biomes, structures, strongholds, slime chunks
 - `wasm/seedmap.c` wraps [cubiomes](https://github.com/Cubitect/cubiomes) (MIT) and is compiled to WebAssembly with `zig cc` (see build below). Generation runs in a pool of Web Workers.
 - Bedrock structure placement is an independent implementation (MT19937 region RNG + per-structure salts) checked against reference data: 0 mismatches in 300k random placements vs. an open-source reference, 9/9 recorded Bedrock coordinates, and an in-game village list (seed 6666). Confidence per structure is shown in the UI.
 - `site/` is a static site (no build step). three.js is vendored for the 3D view.
-- The game-world 3D view downloads Minecraft's own worldgen data, block models, textures and structure templates from Mojang's client jar at runtime (range requests, cached in IndexedDB); nothing from the game is hosted here. Terrain comes from [deepslate](https://github.com/misode/deepslate) (MIT, vendored with a local surface-rule fix).
-  - `js/blockmodels.js` bakes blockstates and models into quads. All block textures go into one atlas, drawn in opaque, cut-out and translucent layers.
-  - `js/structures.js` is an independent port of the game's jigsaw assembly and template processors. It builds villages, pillager outposts, bastions, ancient cities, trail ruins and trial chambers block by block.
-  - The 3D view can cut the world away above any Y level. Zooming past the closest map level flies into 3D at that spot.
+- The game-world 3D view runs on Seedscape's own engine in Rust (`engine/`), compiled to WebAssembly with one instance per worker. It downloads Minecraft's worldgen data, block models, textures and structure templates from Mojang's client jar at runtime (range requests, cached in IndexedDB); nothing from the game is hosted here.
+  - Terrain: the game's 26.x data-driven noise router (density functions with interpolation cells and caches), aquifers, and material rules (ore veins, badlands bands, steep slopes, eroded-badlands pillars). Biomes come from the climate parameters through the game's 1.21 biome tree (table from cubiomes) and the fuzzy per-block biome zoom.
+  - Structures: an independent port of jigsaw assembly and template processors. It builds villages, pillager outposts, bastions, ancient cities, trail ruins and trial chambers block by block.
+  - Meshing: blockstates and models baked into quads, one texture atlas, and opaque, cut-out and translucent layers. It also supports a Y cut, and zooming past the closest map level flies into 3D.
 
-## Build the WASM
+## Build
+Engine (Rust, needs the `wasm32-unknown-unknown` target):
+```
+rustup target add wasm32-unknown-unknown
+sh engine/build.sh          # builds and copies site/engine.wasm
+cargo run --release --example gen --manifest-path engine/Cargo.toml -- <extracted jar dir> <seed> <dim> <cx> <cz>   # native test
+```
+Map generator (C, cubiomes):
 ```
 python -m pip install ziglang
 python -m ziglang cc -target wasm32-wasi -O3 -mexec-model=reactor -fno-math-errno -s -Wl,-z,stack-size=4194304 \

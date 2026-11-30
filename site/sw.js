@@ -1,10 +1,9 @@
 // Offline cache: app shell is cache-first (versioned); the page itself is network-first.
-const VERSION = 'seedscape-v4';
+const VERSION = 'seedscape-v5';
 const SHELL = [
-  './', 'index.html', 'css/style.css', 'seedmap.wasm', 'manifest.webmanifest',
+  './', 'index.html', 'css/style.css', 'seedmap.wasm', 'engine.wasm', 'manifest.webmanifest',
   'js/app.js', 'js/engine.js', 'js/worker.js', 'js/map2d.js', 'js/data.js', 'js/perf.js', 'js/mobile.js',
-  'js/finder.js', 'js/sandbox.js', 'js/searchrun.js', 'js/view3d.js', 'js/game3d.js', 'js/mojang.js', 'js/realgen.js', 'js/voxel.js', 'js/blockmodels.js', 'js/structures.js',
-  'vendor/deepslate-worldgen.mjs',
+  'js/finder.js', 'js/sandbox.js', 'js/searchrun.js', 'js/view3d.js', 'js/game3d.js', 'js/mojang.js', 'js/rsengine.js', 'js/voxel.js',
   'vendor/three.module.min.js', 'vendor/OrbitControls.js', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 self.addEventListener('install', (e) => {

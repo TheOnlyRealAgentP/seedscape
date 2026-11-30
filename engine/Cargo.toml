@@ -1,0 +1,22 @@
+[package]
+name = "seedscape-engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Minecraft world generation, structure assembly and chunk meshing for Seedscape (WebAssembly)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+md-5 = "0.10"
+sha2 = "0.10"
+miniz_oxide = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
