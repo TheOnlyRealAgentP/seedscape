@@ -232,3 +232,21 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .style3d-seg { position: absolute; left: 12px; top: 46px; z-index: 3; }
 @media (max-width: 860px) { .style3d-seg { top: 8px; left: 8px; } .g3d-pos { } }
 .view3d canvas.hidden { display: none !important; }
+
+/* coordinate search */
+.goto-bar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 4; display: flex; gap: 0; width: min(340px, calc(100% - 420px)); min-width: 220px;
+  background: rgba(10,15,20,.82); backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.12); border-radius: 9px; overflow: hidden; }
+.goto-bar input { flex: 1; min-width: 0; background: transparent; border: 0; padding: 7px 10px; font-family: var(--mono); font-size: 13px; color: inherit; outline: none; }
+.goto-bar input::placeholder { color: var(--mute); font-family: inherit; }
+.goto-bar button { border: 0; border-left: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.06); padding: 0 12px; cursor: pointer; font-weight: 600; }
+.goto-bar button:hover { background: rgba(255,255,255,.14); }
+.goto-bar.bad { border-color: #d9534f; }
+.g3d-load { top: 52px; }
+body.mode3d .goto-bar { top: 46px; }
+body.mode3d .g3d-load { top: 90px; }
+@media (max-width: 860px) {
+  .goto-bar { left: 8px; right: auto; transform: none; top: 8px; width: calc(100% - 16px); max-width: 360px; min-width: 0; }
+  .goto-bar input { font-size: 16px; padding: 9px 10px; }
+  body.mode3d .goto-bar { top: 52px; width: calc(100% - 170px); }
+  body.mode3d .g3d-panel { top: 8px; }
+}

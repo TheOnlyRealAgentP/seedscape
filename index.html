@@ -57,6 +57,10 @@
     <div class="view2d" id="view2d"><canvas id="mapCanvas"></canvas></div>
     <div class="view3d hidden" id="view3d"></div>
 
+    <form class="goto-bar" id="gotoBar" autocomplete="off" role="search">
+      <input id="gotoInput" type="text" inputmode="text" spellcheck="false" placeholder="Go to X Z  (or X Y Z, or paste /tp)" aria-label="Go to coordinates">
+      <button type="submit" aria-label="Go">Go</button>
+    </form>
     <div class="banner hidden" id="banner"></div>
     <div class="seg style3d-seg hidden" id="style3dSeg" aria-label="3D style"><button data-s="game" class="on">Game world</button><button data-s="relief">Relief</button></div>
     <div class="hud-tl" id="status"></div>

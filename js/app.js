@@ -123,6 +123,7 @@ class App {
     $('versionSel').onchange = (e) => { this.state.mc = +e.target.value; this.applyWorld(); };
     $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.setMode(b.dataset.mode); });
     $('style3dSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; this.state.style3d = b.dataset.s; this.setMode('3d'); });
+    $('gotoBar').addEventListener('submit', (e) => { e.preventDefault(); this.gotoCoords($('gotoInput').value); });
     $('shareBtn').onclick = async () => { this._syncHash(true); try { await navigator.clipboard.writeText(location.href); this.flash('Link copied'); } catch { this.flash('Copy the address bar to share'); } };
     document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
       document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -152,6 +153,40 @@ class App {
       seg.append(b);
     }
   }
+  /** Jump to typed coordinates: "X Z", "X Y Z", "X, Z" or a pasted "/tp @s X Y Z" (~ means "here"). */
+  gotoCoords(text) {
+    const bar = $('gotoBar');
+    const cur = this.state.mode === '3d' && this.state.style3d === 'game' && this.game?.active ? this.game.camera.position : { x: this.map.cx, y: null, z: this.map.cz };
+    const toks = String(text || '').replace(/^\s*\/?(tp|teleport)(?=\s|$)/i, '').replace(/@\w+(\[[^\]]*\])?/g, '').split(/[\s,;]+/).filter(Boolean);
+    const vals = [];
+    for (const t of toks) {
+      if (/^~/.test(t)) { vals.push({ rel: true, v: t.length > 1 ? parseFloat(t.slice(1)) : 0 }); continue; }
+      const n = Number(t);
+      if (Number.isFinite(n)) vals.push({ rel: false, v: n });
+    }
+    if (vals.length < 2 || vals.some(v => Number.isNaN(v.v))) {
+      bar.classList.add('bad'); setTimeout(() => bar.classList.remove('bad'), 900);
+      this.flash('Type X Z, or X Y Z');
+      return;
+    }
+    const [vx, vy, vz] = vals.length >= 3 ? vals.slice(-3) : [vals[0], null, vals[1]];
+    const res = (a, base) => Math.floor(a.rel ? (base ?? 0) + a.v : a.v);
+    const x = res(vx, cur.x), z = res(vz, cur.z), y = vy ? res(vy, cur.y ?? 64) : null;
+    this.pin = [x, z];
+    this.hidePopup();
+    if (this.state.mode === '3d' && this.state.style3d === 'game' && this.game) {
+      this.map.setView(x, z);
+      this.game.teleport(x + 0.5, z + 0.5);
+      if (y != null) { this.game.camera.position.y = y + 1.6; this.game._pendingDrop = false; }
+    } else if (this.state.mode === '3d') {
+      this.map.setView(x, z); this.build3D(false);
+    } else {
+      this.map.setView(x, z, Math.min(this.map.lv, 0));
+    }
+    $('gotoInput').blur();
+    this.flash(`Went to ${x}${y != null ? ' ' + y : ''} ${z}`);
+  }
+
   /** Zoomed past the closest map level: fly into the game-style 3D world right there. */
   enter3DAt(x, z) {
     this.map.setView(x, z);
@@ -168,6 +203,7 @@ class App {
       const p = this.game.camera.position; this.map.setView(Math.round(p.x), Math.round(p.z));
     }
     this.state.mode = mode;
+    document.body.classList.toggle('mode3d', mode === '3d');
     document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     $('view2d').classList.toggle('hidden', mode !== '2d'); $('view3d').classList.toggle('hidden', mode !== '3d');
     const relief = mode === '3d' && this.state.style3d === 'relief';
