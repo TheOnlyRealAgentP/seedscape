@@ -163,11 +163,51 @@ export class View3D {
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const k = j * n + i; pos.setX(k, job.x0 + i * step); pos.setZ(k, job.z0 + j * step); }
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeVertexNormals(); geo.computeBoundingSphere(); geo.computeBoundingBox();
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: this.opts.flat });
-    const mesh = new THREE.Mesh(geo, mat); mesh.castShadow = true; mesh.receiveShadow = true;
+    const blocks = this.opts.blocks;
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: this.opts.flat || blocks, side: blocks ? THREE.DoubleSide : THREE.FrontSide });
+    const mesh = new THREE.Mesh(blocks ? this._blockGeometry(job, hs, col) : geo, mat); mesh.castShadow = true; mesh.receiveShadow = true;
+    if (blocks) geo.dispose();
     mesh.userData = { job, ids, hs, n };
     this.group.add(mesh); this.needsRender = true;
     return mesh;
+  }
+
+  /** Block layer: each sample becomes a cube column (one cell wide, heights stepped by the
+   *  same size), with walls where neighbours differ and a skirt round the edge of the area. */
+  _blockGeometry(job, hs, col) {
+    const n = job.n, step = this.step, [ox, oz] = this.origin, total = this.total;
+    const unit = step, base = this.dim === 0 ? 63 : 0;
+    const q = (h) => base + Math.round((h - base) / unit) * unit;
+    const hq = new Float32Array(n * n); for (let k = 0; k < n * n; k++) hq[k] = q(hs[k]);
+    const floor = (this.dim === 0 ? 63 - 48 * this.opts.exag : -8);
+    const P = [], N = [], C = [], half = step / 2;
+    const quad = (a, b, c, d, nx, ny, nz, r, g, bl) => {
+      for (const v of [a, b, c, a, c, d]) { P.push(v[0], v[1], v[2]); N.push(nx, ny, nz); C.push(r, g, bl); }
+    };
+    const lastX = job.x0 + (n - 1) * step >= ox + total, lastZ = job.z0 + (n - 1) * step >= oz + total;
+    const ni = lastX ? n : n - 1, nj = lastZ ? n : n - 1;
+    for (let j = 0; j < nj; j++) for (let i = 0; i < ni; i++) {
+      const k = j * n + i, y = hq[k], x = job.x0 + i * step, z = job.z0 + j * step;
+      const r = col[k * 3], g = col[k * 3 + 1], b = col[k * 3 + 2], sr = r * 0.72, sg = g * 0.72, sb = b * 0.72;
+      const x0 = x - half, x1 = x + half, z0 = z - half, z1 = z + half;
+      quad([x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0], 0, 1, 0, r, g, b);
+      // wall to the +x neighbour (or the area's edge)
+      const yx = i + 1 < n && !(lastX && i === n - 1) ? hq[k + 1] : floor;
+      if (yx < y) quad([x1, y, z0], [x1, y, z1], [x1, yx, z1], [x1, yx, z0], 1, 0, 0, sr, sg, sb);
+      else if (yx > y) { const k2 = k + 1; quad([x1, yx, z1], [x1, yx, z0], [x1, y, z0], [x1, y, z1], -1, 0, 0, col[k2 * 3] * 0.72, col[k2 * 3 + 1] * 0.72, col[k2 * 3 + 2] * 0.72); }
+      const yz = j + 1 < n && !(lastZ && j === n - 1) ? hq[k + n] : floor;
+      if (yz < y) quad([x1, y, z1], [x0, y, z1], [x0, yz, z1], [x1, yz, z1], 0, 0, 1, sr * 0.9, sg * 0.9, sb * 0.9);
+      else if (yz > y) { const k2 = k + n; quad([x0, yz, z1], [x1, yz, z1], [x1, y, z1], [x0, y, z1], 0, 0, -1, col[k2 * 3] * 0.65, col[k2 * 3 + 1] * 0.65, col[k2 * 3 + 2] * 0.65); }
+      // skirt on the area's -x / -z edges
+      if (i === 0 && job.x0 <= ox) quad([x0, y, z1], [x0, y, z0], [x0, floor, z0], [x0, floor, z1], -1, 0, 0, sr, sg, sb);
+      if (j === 0 && job.z0 <= oz) quad([x0, y, z0], [x1, y, z0], [x1, floor, z0], [x0, floor, z0], 0, 0, -1, sr * 0.9, sg * 0.9, sb * 0.9);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    g.computeBoundingSphere(); g.computeBoundingBox();
+    return g;
   }
 
   _water(dim, x0, z0, total) {
