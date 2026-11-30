@@ -335,9 +335,11 @@ pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kind
     let mut layers: [Layer; 4] = [0, 1, 2, 3].map(|_| Layer { p: vec![], uv: vec![], c: vec![], i: vec![] });
     let slot_uv = |name: &str| -> [f32; 4] {
         let s = *d.tex.get(name).unwrap_or(&0) as u32;
-        let (cols, w, h) = (d.cols.max(1), (d.cols * 16) as f32, (d.rows * 16) as f32);
+        let (cell, pad) = (d.cell.max(16) as f32, d.pad as f32);
+        let (cols, w, h) = (d.cols.max(1), d.cols as f32 * cell, d.rows as f32 * cell);
         let (col, row) = ((s % cols) as f32, (s / cols) as f32);
-        [(col * 16.0 + 0.02) / w, (row * 16.0 + 0.02) / h, (col * 16.0 + 15.98) / w, (row * 16.0 + 15.98) / h]
+        let (x0, y0) = (col * cell + pad, row * cell + pad);
+        [(x0 + 0.02) / w, (y0 + 0.02) / h, (x0 + 15.98) / w, (y0 + 15.98) / h]
     };
     let (wuv, luv) = (slot_uv("water_still"), slot_uv("lava_still"));
     const FL: [(usize, [[f32; 3]; 4]); 6] = [

@@ -12,7 +12,7 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 export class Game3D {
   constructor(container, app) {
     this.app = app; this.el = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: !PERF.touch, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ antialias: !PERF.touch, alpha: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(PERF.pixelRatio3d, window.devicePixelRatio || 1));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
@@ -33,8 +33,12 @@ export class Game3D {
     const tick = (t) => {
       requestAnimationFrame(tick);
       const dt = Math.min(0.1, (t - last) / 1000); last = t;
-      if (!this.active || document.hidden) return;
-      this._move(dt); if (this.ready && this.worldKey) this._stream(); this._animate(t);
+      if ((!this.active && !this.overhead) || document.hidden) return;
+      if (this.overhead) {
+        // top-down layer over the 2D map: the map drives the camera
+        if (!this.followMap(this.app.map)) return;
+        if (this.ready && this.worldKey) this._stream();
+      } else { this._move(dt); if (this.ready && this.worldKey) this._stream(); this._animate(t); }
       this.renderer.render(this.scene, this.camera);
     };
     requestAnimationFrame(tick);
@@ -87,6 +91,14 @@ export class Game3D {
   async enter(cx, cz, opts = {}) {
     const ok = await this.init();
     if (!ok) return false;
+    this.setOverhead(null);
+    this.syncWorld();
+    this.teleport(cx, cz, opts);
+    this._markersAt = null;
+    return true;
+  }
+  /** Match the app's world (seed, version, dimension): clears chunks when it changed. */
+  syncWorld() {
     const key = this.app.worldKey + '|' + this.version;
     if (key !== this.worldKey) { this.clear(); this.worldKey = key; }
     const s = this.app.state;
@@ -97,10 +109,52 @@ export class Game3D {
     this.fogColor = new THREE.Color(s.dim === 0 ? 0xc0d8ff : sky);
     this.scene.fog = new THREE.Fog(this.fogColor.clone(), this.renderDist * 16 * 0.55, this.renderDist * 16 * 0.98);
     this._xraySky();
+    if (this.overhead) { this.scene.background = null; this.scene.fog = null; }
     this.camera.far = this.renderDist * 16 * 1.2; this.camera.updateProjectionMatrix();
     if (this.dim !== this._cutDim) { this._cutDim = this.dim; this._syncCutUI(); }
-    this.teleport(cx, cz, opts);
-    this._markersAt = null;
+  }
+
+  // ---------- overhead: a top-down 3D layer that follows the 2D map ----------
+  /** Dock the canvas over the map (after `under`, transparent where nothing is loaded yet), or undock (null). */
+  setOverhead(host, under) {
+    if (!!host === !!this.overhead) return;
+    const c = this.canvas;
+    if (host) {
+      this.overhead = true;
+      this._gameDist = this.renderDist; this._gameCut = this.cutY; this._gameX = this.xray;
+      (under || host.firstChild).after(c);
+      Object.assign(c.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none', opacity: '0' });
+      this.scene.background = null; this.scene.fog = null; this.markerGroup.visible = false;
+      this.hud.classList.add('hidden'); this._ow = 0; this._ground = null;
+      if (this.xray) this.setXray(0);
+    } else {
+      this.overhead = false;
+      this.el.appendChild(c);
+      Object.assign(c.style, { position: '', left: '', top: '', pointerEvents: '', opacity: '' });
+      this.markerGroup.visible = true;
+      this.renderDist = this._gameDist || this.renderDist;
+      if (this.cutY !== this._gameCut) this.setCut(this._gameCut ?? null);
+      if (this._gameX) this.setXray(this._gameX);
+      if (this.skyColor) { this.scene.background = this.skyColor.clone(); this.scene.fog = new THREE.Fog(this.fogColor.clone(), this.renderDist * 16 * 0.55, this.renderDist * 16 * 0.98); this._xraySky(); }
+      this.camera.fov = 70; this.resize();
+    }
+  }
+  setOverheadOpacity(f) { if (this.overhead) this.canvas.style.opacity = String(f); }
+  /** Camera straight down over the map's centre, scaled so the ground matches the map's zoom. */
+  followMap(m) {
+    if (!m.W || !m.H) return false;
+    if (this._ow !== m.W || this._oh !== m.H) { this._ow = m.W; this._oh = m.H; this.renderer.setSize(m.W, m.H); this.camera.aspect = m.W / m.H; }
+    const fov = 30, b = m.bpp;
+    let g = this.surfaceAt(m.cx, m.cz);
+    if (g == null) g = this.dim === 0 ? 64 : this.dim === -1 ? 32 : 60;
+    if (this.cutY != null) g = Math.min(g, this.cutY);
+    this._ground = this._ground == null ? g : this._ground + (g - this._ground) * 0.12;
+    const hd = (m.H * b) / (2 * Math.tan(fov * Math.PI / 360));
+    const cam = this.camera;
+    cam.fov = fov; cam.near = Math.max(0.3, hd * 0.02); cam.far = hd + 520; cam.updateProjectionMatrix();
+    cam.position.set(m.cx, this._ground + hd, m.cz);
+    this.pitch = -Math.PI / 2; this.yaw = 0; this._applyLook();
+    this.renderDist = Math.max(4, Math.min(16, Math.ceil(Math.hypot(m.W, m.H) / 2 * b / 16) + 1));
     return true;
   }
   clear() {
@@ -134,7 +188,8 @@ export class Game3D {
     const R = this.renderDist, p = this.camera.position;
     const ccx = Math.floor(p.x / 16), ccz = Math.floor(p.z / 16);
     // unload far chunks
-    for (const [k, c] of this.chunks) if (Math.hypot(c.cx - ccx, c.cz - ccz) > R + 2) { this._dispose(c.group); this.chunks.delete(k); }
+    const keep = R + (this.overhead ? 8 : 2);
+    for (const [k, c] of this.chunks) if (Math.hypot(c.cx - ccx, c.cz - ccz) > keep) { this._dispose(c.group); this.chunks.delete(k); }
     // request missing or out-of-date chunks, nearest first, favouring the view direction
     const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
     const want = [];

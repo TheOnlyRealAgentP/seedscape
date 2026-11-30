@@ -131,8 +131,8 @@ export function engineBundle(data, tints, atlasModels) {
     else continue;
     cats[cat][id] = JSON.parse(dec.decode(bytes));
   }
-  const { blockstates, models, tex, alpha, cols, rows } = atlasModels;
-  const bundle = JSON.stringify({ version: data.version, ...cats, blockstates, models, atlas: { tex, alpha, cols, rows }, tints });
+  const { blockstates, models, tex, alpha, cols, rows, cell, pad } = atlasModels;
+  const bundle = JSON.stringify({ version: data.version, ...cats, blockstates, models, atlas: { tex, alpha, cols, rows, cell, pad }, tints });
   return { bundle, files };
 }
 
@@ -181,22 +181,32 @@ export async function buildAtlas(data) {
     else if ((m = path.match(/^assets\/minecraft\/textures\/block\/([^/]+)\.png$/))) pngs.push([m[1], bytes]);
   }
   pngs.sort((a, b) => a[0] < b[0] ? -1 : 1);
+  // each 16px texture sits in a 32px cell with its edge pixels repeated 8px outwards, so the
+  // smaller mipmaps used for distant (top-down) views don't blend in the neighbouring texture
+  const CELL = 32, PAD = 8;
   const n = pngs.length + 1, cols = 64, rows = 1 << Math.ceil(Math.log2(Math.ceil(n / cols)));
-  const cv = document.createElement('canvas'); cv.width = cols * 16; cv.height = rows * 16;
+  const cv = document.createElement('canvas'); cv.width = cols * CELL; cv.height = rows * CELL;
   const g = cv.getContext('2d', { willReadFrequently: true });
   // slot 0: neutral speckle for anything without a texture
-  for (let i = 0; i < 256; i++) { const v = 110 + ((i * 2654435761) >>> 24) % 40; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(i % 16, i >> 4, 1, 1); }
+  for (let i = 0; i < 256; i++) { const v = 110 + ((i * 2654435761) >>> 24) % 40; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(PAD + i % 16, PAD + (i >> 4), 1, 1); }
+  const gutter = (x, y) => {
+    g.drawImage(cv, x, y, 1, 16, x - PAD, y, PAD, 16); g.drawImage(cv, x + 15, y, 1, 16, x + 16, y, PAD, 16);
+    g.drawImage(cv, x - PAD, y, 16 + 2 * PAD, 1, x - PAD, y - PAD, 16 + 2 * PAD, PAD);
+    g.drawImage(cv, x - PAD, y + 15, 16 + 2 * PAD, 1, x - PAD, y + 16, 16 + 2 * PAD, PAD);
+  };
+  gutter(PAD, PAD);
   const tex = {}, alpha = new Uint8Array(n);
   const bmps = await Promise.all(pngs.map(([, b]) => createImageBitmap(new Blob([b], { type: 'image/png' })).catch(() => null)));
   pngs.forEach(([name], k) => {
     const bmp = bmps[k], slot = k + 1; if (!bmp) return;
-    const x = (slot % cols) * 16, y = ((slot / cols) | 0) * 16, s = bmp.width; // animated strips: first frame
+    const x = (slot % cols) * CELL + PAD, y = ((slot / cols) | 0) * CELL + PAD, s = bmp.width; // animated strips: first frame
     g.drawImage(bmp, 0, 0, s, Math.min(s, bmp.height), x, y, 16, 16);
     const px = g.getImageData(x, y, 16, 16).data;
+    gutter(x, y);
     let cutout = 0, partial = 0;
     for (let i = 3; i < px.length; i += 4) { const a = px[i]; if (a < 250) { if (a < 8) cutout++; else partial++; } }
     alpha[slot] = partial > 12 ? 2 : (cutout || partial) ? 1 : 0;
     tex[name] = slot; bmp.close?.();
   });
-  return { canvas: cv, models: { blockstates, models, tex, alpha: Array.from(alpha), cols, rows } };
+  return { canvas: cv, models: { blockstates, models, tex, alpha: Array.from(alpha), cols, rows, cell: CELL, pad: PAD } };
 }

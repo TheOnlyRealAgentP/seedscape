@@ -31,6 +31,10 @@ pub struct Data {
     pub tex: HashMap<String, u16>,
     pub alpha: Vec<u8>,
     pub cols: u32,
+    /// Atlas cell size and the padding round each 16px texture (edges repeated, so distant
+    /// mipmaps don't bleed into neighbours).
+    pub cell: u32,
+    pub pad: u32,
     pub rows: u32,
     pub tints: HashMap<String, Tint>,
     pub nbt: HashMap<String, Vec<u8>>,
@@ -76,6 +80,8 @@ impl Data {
             d.alpha = a.get("alpha").and_then(|x| x.as_array()).map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();
             d.cols = a.get("cols").and_then(|x| x.as_u64()).unwrap_or(64) as u32;
             d.rows = a.get("rows").and_then(|x| x.as_u64()).unwrap_or(32) as u32;
+            d.cell = a.get("cell").and_then(|x| x.as_u64()).unwrap_or(16) as u32;
+            d.pad = a.get("pad").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
         }
         if let Some(t) = v.get("tints").and_then(|x| x.as_object()) {
             for (k, e) in t {

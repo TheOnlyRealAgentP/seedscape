@@ -3,12 +3,16 @@ import { STRUCTURES, WORLD_POINTS } from './data.js';
 import { PERF } from './perf.js';
 
 const TILE = 256;
-const MIN_LV = -3, MAX_LV = 8;      // blocks-per-pixel = 2^lv
+const MIN_LV = -4, MAX_LV = 8;      // blocks-per-pixel = 2^lv
 const MAX_TILES = PERF.maxTiles;
 
 export class Map2D {
   constructor(canvas, app) {
     this.cv = canvas; this.ctx = canvas.getContext('2d'); this.app = app;
+    // overlay above the map (and above the top-down 3D layer): icons, labels, selection
+    this.ov = document.createElement('canvas');
+    Object.assign(this.ov.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
+    canvas.after(this.ov); this.octx = this.ov.getContext('2d');
     this.cx = 0; this.cz = 0; this.lv = 1;
     this.tiles = new Map();          // key -> {bmp, ids, n, biomes, t}
     this.inflight = new Set();
@@ -29,9 +33,12 @@ export class Map2D {
   get bpp() { return Math.pow(2, this.lv); }
   resize() {
     const r = this.cv.parentElement.getBoundingClientRect(), dpr = Math.min(PERF.dprCap, window.devicePixelRatio || 1);
+    if (!r.width || !r.height) return; // hidden (3D mode): keep the last real size
     this.W = r.width; this.H = r.height; this.dpr = dpr;
     this.cv.width = Math.round(r.width * dpr); this.cv.height = Math.round(r.height * dpr);
     this.cv.style.width = r.width + 'px'; this.cv.style.height = r.height + 'px';
+    if (this.app.map === this) this.app.onViewChange();
+    this.ov.width = this.cv.width; this.ov.height = this.cv.height; this.ov.style.width = this.cv.style.width; this.ov.style.height = this.cv.style.height;
     this.dirty = true;
   }
   invalidate() { this.dirty = true; }
@@ -40,15 +47,9 @@ export class Map2D {
   toWorld(sx, sy) { const b = this.bpp; return [this.cx + (sx - this.W / 2) * b, this.cz + (sy - this.H / 2) * b]; }
   toScreen(wx, wz) { const b = this.bpp; return [this.W / 2 + (wx - this.cx) / b, this.H / 2 + (wz - this.cz) / b]; }
   setView(cx, cz, lv) { this.cx = cx; this.cz = cz; if (lv != null) this.lv = Math.max(MIN_LV, Math.min(MAX_LV, lv)); this.dirty = true; this.app.onViewChange(); }
+  get viewBlocks() { return this.W * this.bpp; }
   zoomAt(sx, sy, dl) {
     const [wx, wz] = this.toWorld(sx, sy);
-    if (dl < 0 && this.lv <= MIN_LV + 1e-6 && this.app.enter3DAt) {
-      // already at the closest level: keep zooming to fly into the 3D world here
-      const now = performance.now();
-      this.over = (now - (this.overT || 0) < 1200 ? (this.over || 0) : 0) - dl; this.overT = now;
-      if (this.over > 0.9) { this.over = 0; this.app.enter3DAt(Math.round(wx), Math.round(wz)); return; }
-      if (!this._overHint) { this._overHint = true; this.app.flash('Keep zooming in to fly into 3D here'); }
-    }
     this.lv = Math.max(MIN_LV, Math.min(MAX_LV, this.lv + dl));
     const b = this.bpp; this.cx = wx - (sx - this.W / 2) * b; this.cz = wz - (sy - this.H / 2) * b;
     this.dirty = true; this.app.onViewChange();
@@ -58,7 +59,9 @@ export class Map2D {
   _bindInput() {
     const cv = this.cv, ptrs = new Map();
     let drag = null, pinch = null, moved = false;
+    let trail = [];
     cv.addEventListener('pointerdown', e => {
+      this._fling = null; trail = [];
       cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.offsetX, e.offsetY]); moved = false;
       if (ptrs.size === 1) drag = { x: e.offsetX, y: e.offsetY, cx: this.cx, cz: this.cz };
       if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), lv: this.lv }; drag = null; }
@@ -74,22 +77,45 @@ export class Map2D {
         const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
         if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
         this.cx = drag.cx - dx * this.bpp; this.cz = drag.cz - dy * this.bpp; this.dirty = true; this.app.onViewChange();
+        const t = performance.now(); trail.push([t, e.offsetX, e.offsetY]); while (trail.length > 2 && t - trail[0][0] > 90) trail.shift();
       }
       this.app.onHover(this.pick(e.offsetX, e.offsetY));
     });
     const up = e => {
       ptrs.delete(e.pointerId);
       if (ptrs.size < 2) pinch = null;
-      if (ptrs.size === 0) { if (drag && !moved) this.app.onClick(this.pick(e.offsetX, e.offsetY), e); drag = null; }
+      if (ptrs.size === 0) {
+        if (drag && !moved) this.app.onClick(this.pick(e.offsetX, e.offsetY), e);
+        else if (drag && trail.length >= 2) {
+          // flick: keep gliding and slow down
+          const a = trail[0], b = trail[trail.length - 1], dt = Math.max(8, b[0] - a[0]);
+          const vx = (b[1] - a[1]) / dt, vy = (b[2] - a[2]) / dt;
+          if (performance.now() - b[0] < 60 && Math.hypot(vx, vy) > 0.25) this._startFling(vx, vy);
+        }
+        drag = null;
+      }
     };
     cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
     cv.addEventListener('pointerleave', () => this.app.onHover(null));
     cv.addEventListener('wheel', e => {
-      e.preventDefault();
+      e.preventDefault(); this._fling = null;
       const dl = (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0025;
       this.zoomAt(e.offsetX, e.offsetY, dl);
     }, { passive: false });
     cv.addEventListener('dblclick', e => this.zoomAt(e.offsetX, e.offsetY, e.shiftKey ? 1 : -1));
+  }
+
+  _startFling(vx, vy) {
+    const f = this._fling = { vx, vy, t: performance.now() };
+    const step = (now) => {
+      if (this._fling !== f) return;
+      const dt = Math.min(40, now - f.t); f.t = now;
+      const k = Math.exp(-dt / 260);
+      f.vx *= k; f.vy *= k;
+      this.cx -= f.vx * dt * this.bpp; this.cz -= f.vy * dt * this.bpp; this.dirty = true; this.app.onViewChange();
+      if (Math.hypot(f.vx, f.vy) > 0.02) requestAnimationFrame(step); else this._fling = null;
+    };
+    requestAnimationFrame(step);
   }
 
   pick(sx, sy) {
@@ -110,14 +136,14 @@ export class Map2D {
 
   // ---------- tiles ----------
   tileLevel() { return Math.max(-2, Math.min(MAX_LV, Math.round(this.lv))); }
-  tileKey(L, tx, tz) { return `${this.app.worldKey}|${this.app.state.shade ? 1 : 0}|${L}|${tx}|${tz}`; }
+  tileKey(L, tx, tz) { const s = this.app.state; return `${this.app.worldKey}|${s.shade ? 1 : 0}${s.borders ? 1 : 0}|${s.y}|${L}|${tx}|${tz}`; }
 
   requestTile(L, tx, tz, prio) {
     const key = this.tileKey(L, tx, tz);
     if (this.tiles.has(key) || this.inflight.has(key)) return;
     this.inflight.add(key);
     const span = TILE * Math.pow(2, L), s = this.app.state;
-    const job = { ...this.app.genParams(), x0: tx * span, z0: tz * span, bpp: Math.pow(2, L), shade: s.shade, y: s.y };
+    const job = { ...this.app.genParams(), x0: tx * span, z0: tz * span, bpp: Math.pow(2, L), shade: s.shade, borders: s.borders, y: s.y };
     this.app.engine.run('tile', job, { priority: prio, alive: () => this.wanted.has(key) })
       .then(async res => {
         this.inflight.delete(key);
@@ -170,10 +196,55 @@ export class Map2D {
       else this._drawFallback(L, tx, tz, sx, sy, sz);
     }
     ctx.imageSmoothingEnabled = true;
-    if (app.state.overlays.slime && app.state.dim === 0 && b <= 4) this._drawSlime();
-    if (app.state.overlays.grid) this._drawGrid();
-    this._drawStructures();
+    // everything else goes on the overlay, which sits above the top-down 3D layer
+    const o = this.octx; o.setTransform(dpr, 0, 0, dpr, 0, 0); o.clearRect(0, 0, this.W, this.H);
+    this.ctx = o;
+    try {
+      if (app.state.overlays.slime && app.state.dim === 0 && b <= 4) this._drawSlime();
+      if (app.state.overlays.grid) this._drawGrid();
+      if (app.state.labels && !app.overhead3D) this._drawLabels(L, vis);
+      this._drawStructures();
+      this._drawSelection();
+    } finally { this.ctx = ctx; }
     app.drawScaleBar(b);
+  }
+
+  /** Biome names at the middle of the larger patches, spaced out so they don't pile up. */
+  _drawLabels(L, vis) {
+    const ctx = this.ctx, placed = [], cands = [];
+    for (const [tx, tz, span] of vis) {
+      const t = this.tiles.get(this.tileKey(L, tx, tz));
+      if (!t || !t.ids) continue;
+      if (!t.labels) t.labels = tileLabels(t);
+      for (const lb of t.labels) {
+        const [sx, sy] = this.toScreen((tx + lb.fx) * span, (tz + lb.fz) * span);
+        if (sx < 20 || sy < 14 || sx > this.W - 20 || sy > this.H - 14) continue;
+        cands.push({ sx, sy, id: lb.id, w: lb.w });
+      }
+    }
+    cands.sort((a, b) => b.w - a.w);
+    ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const c of cands) {
+      const name = this.app.prettyBiomeName(c.id); if (!name) continue;
+      if (placed.some(p => Math.hypot(p.sx - c.sx, p.sy - c.sy) < (p.name === name ? 260 : 70))) continue;
+      placed.push({ sx: c.sx, sy: c.sy, name });
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.strokeText(name, c.sx, c.sy);
+      ctx.fillStyle = '#fff'; ctx.fillText(name, c.sx, c.sy);
+      if (placed.length > 40) break;
+    }
+  }
+  /** Corner brackets round the selected spot. */
+  _drawSelection() {
+    const p = this.app.selected; if (!p || p.marker) return;
+    const [sx, sy] = this.toScreen(p.wx + 0.5, p.wz + 0.5), r = 11, k = 5, ctx = this.ctx;
+    ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 3;
+    ctx.beginPath();
+    for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const x = sx + dx * r, y = sy + dy * r;
+      ctx.moveTo(x, y - dy * k); ctx.lineTo(x, y); ctx.lineTo(x - dx * k, y);
+    }
+    ctx.stroke(); ctx.shadowBlur = 0;
   }
 
   _drawFallback(L, tx, tz, sx, sy, sz) {
@@ -252,11 +323,11 @@ export class Map2D {
   _drawStructures() {
     const app = this.app, s = app.state, b = this.bpp, ctx = this.ctx;
     this.markers = [];
-    const counts = {};
+    const counts = {}, hidden = [];
     if (app.structuresAllowed()) {
       for (const def of STRUCTURES) {
         if (def.dim !== s.dim || !s.structs[def.key] || !app.structAvailable(def)) continue;
-        if (b > def.maxBpp) { counts[def.key] = null; continue; }
+        if (b > def.maxBpp) { counts[def.key] = null; hidden.push(def.name); continue; }
         const CS = Math.max(2048, def.maxBpp * 256);
         let n = 0;
         for (const [cx, cz] of this._cells(CS)) {
@@ -306,7 +377,27 @@ export class Map2D {
     if (app.pin) { const [sx, sy] = this.toScreen(app.pin[0], app.pin[1]); drawPin(ctx, sx, sy); }
     if (app.sketchOverlay) app.sketchOverlay(ctx, this);
     app.onCounts(counts);
+    app.onHiddenStructures?.(hidden);
   }
+}
+
+/** Label spots for a tile: the centre of each biome that covers a good share of it. */
+function tileLabels(t) {
+  const n = t.n, acc = new Map();
+  for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) {
+    const id = t.ids[z * n + x]; if (id === 255) continue;
+    let a = acc.get(id); if (!a) acc.set(id, a = [0, 0, 0]);
+    a[0]++; a[1] += x; a[2] += z;
+  }
+  const out = [];
+  for (const [id, [c, sx, sz]] of acc) {
+    if (c < n * n * 0.06) continue;
+    const fx = (sx / c + 0.5) / n, fz = (sz / c + 0.5) / n;
+    // the centroid of a curved patch can fall outside it
+    if (t.ids[Math.min(n - 1, Math.floor(fz * n)) * n + Math.min(n - 1, Math.floor(fx * n))] !== id) continue;
+    out.push({ id, fx, fz, w: c / (n * n) });
+  }
+  return out;
 }
 
 export function drawIcon(ctx, def, x, y, size, colorOverride, selected) {

@@ -118,6 +118,19 @@ function jobTile(j) {
       out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = 255;
     }
   }
+  // thin darker lines where the biome changes
+  if (j.borders && pxPerCell >= 1) {
+    for (let py = 0; py < SIZE; py++) {
+      const cyi = Math.min(n - 1, Math.floor(py / pxPerCell)), cyn = Math.min(n - 1, Math.floor((py + 1) / pxPerCell));
+      for (let px = 0; px < SIZE; px++) {
+        const cxi = Math.min(n - 1, Math.floor(px / pxPerCell)), cxn = Math.min(n - 1, Math.floor((px + 1) / pxPerCell));
+        const id = ids[cyi * n + cxi];
+        if ((cxn !== cxi && ids[cyi * n + cxn] !== id) || (cyn !== cyi && ids[cyn * n + cxi] !== id)) {
+          const o = (py * SIZE + px) * 4; out[o] *= 0.55; out[o + 1] *= 0.55; out[o + 2] *= 0.55;
+        }
+      }
+    }
+  }
   // compact biome-id grid (<=256x256) for hover lookups and highlight masks
   const m = Math.min(n, 256), st = n / m, idg = new Uint8Array(m * m);
   for (let zz = 0; zz < m; zz++) for (let xx = 0; xx < m; xx++) {

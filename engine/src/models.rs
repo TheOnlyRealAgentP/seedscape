@@ -251,7 +251,9 @@ impl Models {
             Some(m) => vec![(Value::Null, Some(m))],
             None => Self::variants(d, name, props).into_iter().map(|v| (v, None)).collect(),
         };
-        let (cols, w, h) = (d.cols.max(1), (d.cols * 16) as f32, (d.rows * 16) as f32);
+        let cell = d.cell.max(16) as f32;
+        let pad = d.pad as f32;
+        let (cols, w, h) = (d.cols.max(1), d.cols as f32 * cell, d.rows as f32 * cell);
         for (v, stand) in parts {
             let (elements, textures, ao) = match &stand {
                 Some(m) => (m.get("elements").and_then(|x| x.as_array()).cloned().unwrap_or_default(), HashMap::new(), true),
@@ -325,8 +327,8 @@ impl Models {
                         q.p[j * 3 + 1] = pts[j][1] / 16.0;
                         q.p[j * 3 + 2] = pts[j][2] / 16.0;
                         let cc = c[(j + frot) & 3];
-                        q.uv[j * 2] = (col * 16.0 + cc[0].clamp(0.02, 15.98)) / w;
-                        q.uv[j * 2 + 1] = (row * 16.0 + cc[1].clamp(0.02, 15.98)) / h;
+                        q.uv[j * 2] = (col * cell + pad + cc[0].clamp(0.02, 15.98)) / w;
+                        q.uv[j * 2 + 1] = (row * cell + pad + cc[1].clamp(0.02, 15.98)) / h;
                     }
                     let coord = match dir >> 1 { 0 => 1, 1 => 2, _ => 0 };
                     let plane = if dir == 0 || dir == 2 || dir == 4 { 0.0 } else { 1.0 };

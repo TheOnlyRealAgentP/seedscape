@@ -46,7 +46,12 @@ export const OVERLAYS = [
   { key: 'slime', name: 'Slime Chunks', dim: 0, color: '#6fdc5a', maxBpp: 4, off: true },
   { key: 'grid', name: 'Chunk / Region Grid', dim: null, color: '#ffffff', off: true },
   { key: 'shade', name: 'Terrain Shading', dim: null, color: '#cccccc' },
+  { key: 'borders', name: 'Biome Borders', dim: null, color: '#2a2f36' },
+  { key: 'labels', name: 'Biome Labels', dim: null, color: '#ffffff' },
+  { key: 'terrain3d', name: '3D terrain when zoomed in', dim: null, color: '#6a8f4e' },
 ];
+/** Display toggles kept per browser (state keys). */
+export const DISPLAY_KEYS = ['shade', 'borders', 'labels', 'terrain3d'];
 
 // Sketch / sandbox biome groups. Matching is by resource name, first match wins.
 export const BIOME_GROUPS = [

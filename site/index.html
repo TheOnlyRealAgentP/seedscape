@@ -67,13 +67,24 @@
     <div class="tooltip hidden" id="tooltip"></div>
     <div class="popup hidden" id="popup"></div>
 
+    <div class="ypill hidden" id="yPill"><span id="yPillT">You're at Y 0</span><button type="button" id="ySurface">Jump to surface</button></div>
+    <div class="zoom-note hidden" id="zoomNote"></div>
     <div class="hud-br">
+      <div class="ylevel" id="ylevel" title="Slice the world at a height (Y)">
+        <span class="yl-t">Y</span>
+        <div class="yl-track"><input type="range" id="yRange" min="-64" max="320" step="1" value="320" aria-label="Y level"></div>
+        <b id="yVal">Top</b>
+      </div>
       <div class="zoom-btns" id="zoomBtns">
+        <button id="compass" class="hidden" aria-label="North is up" title="North is up">N</button>
+        <button id="shotBtn" aria-label="Save a picture" title="Save a picture of this view">📷</button>
         <button id="zoomIn" aria-label="Zoom in">+</button><button id="zoomOut" aria-label="Zoom out">−</button>
-        <button id="zoomHome" aria-label="Go to origin" title="Go to 0, 0">⌂</button>
+        <button id="zoomHome" aria-label="Reset the view" title="Reset the view (0, 0)">↺</button>
+        <button id="fullBtn" aria-label="Full screen" title="Full screen">⛶</button>
       </div>
     </div>
     <div class="hud-bl">
+      <div class="meter3d hidden" id="meter3d"><span id="meter3dT"></span><i><b id="meter3dB"></b></i></div>
       <div class="coords" id="coords">X 0 · Z 0</div>
       <div class="scalebar" id="scalebar"><span></span><em></em></div>
     </div>
