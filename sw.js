@@ -1,10 +1,11 @@
 // Offline cache: app shell is cache-first (versioned); the page itself is network-first.
-const VERSION = 'seedscape-v11';
+const VERSION = 'seedscape-v12';
+// The 2D map works offline from the first visit. The 3D engine (three.js, engine.wasm and friends,
+// ~1.5 MB) is cached the first time 3D is actually used, so a quick look doesn't download it.
 const SHELL = [
-  './', 'index.html', 'css/style.css', 'css/mc.css', 'fonts/seedscape-pixel.ttf', 'seedmap.wasm', 'engine.wasm', 'manifest.webmanifest',
+  './', 'index.html', 'css/style.css', 'css/mc.css', 'fonts/seedscape-pixel.ttf', 'seedmap.wasm', 'manifest.webmanifest',
   'js/app.js', 'js/panels.js', 'js/theme.js', 'js/engine.js', 'js/worker.js', 'js/map2d.js', 'js/data.js', 'js/perf.js', 'js/mobile.js',
-  'js/finder.js', 'js/sandbox.js', 'js/searchrun.js', 'js/view3d.js', 'js/game3d.js', 'js/mojang.js', 'js/rsengine.js', 'js/voxel.js',
-  'vendor/three.module.min.js', 'vendor/OrbitControls.js', 'icons/icon-192.png', 'icons/icon-512.png',
+  'js/finder.js', 'js/sandbox.js', 'js/searchrun.js', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

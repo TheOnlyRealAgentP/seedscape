@@ -298,7 +298,9 @@ class App {
   _updateOverhead() {
     const s = this.state, m = this.map;
     if (!m || !this.ready || !m.W) return;
-    const T0 = 320, FULL = 230, PREP = 1100;
+    // 3D fades in below T0 blocks across; its engine and data get ready a bit before that
+    // (not at the default zoom on a phone, and only at the last moment with Data Saver on)
+    const T0 = 320, FULL = 230, PREP = PERF.saveData ? T0 * 1.15 : 700;
     const w = m.viewBlocks, allowed = s.terrain3d && s.mode === '2d';
     const mt = $('meter3d');
     if (allowed && w > T0) {
@@ -462,6 +464,8 @@ class App {
     this._updateOverhead();
     if (this.selected) this._placePopup();
     clearTimeout(this._bt); this._bt = setTimeout(() => this._renderBiomesInView(), 250);
+    // with no pointer over the map (and always on touch screens) the readout follows the centre
+    if (!this._hovering && this.map) { const t = this._coordText(Math.floor(this.map.cx), Math.floor(this.map.cz)); if (t !== this._ct) $('coords').textContent = this._ct = t; }
   }
   onTilesChanged() { clearTimeout(this._bt); this._bt = setTimeout(() => this._renderBiomesInView(), 250); }
   onWorldPoints(r) { this._renderWorldInfo(r); }
@@ -472,9 +476,10 @@ class App {
   }
   onHover(p) {
     const tt = $('tooltip');
+    this._hovering = !!p && !PERF.touch;
     if (!p) { tt.classList.add('hidden'); return; }
     const gy = this.overhead3D ? this.game?.surfaceAt(p.wx, p.wz) : null;
-    $('coords').textContent = this._coordText(p.wx, p.wz, gy != null ? gy + 1 : null);
+    if (!PERF.touch) $('coords').textContent = this._ct = this._coordText(p.wx, p.wz, gy != null ? gy + 1 : null);
     if (p.marker) {
       const m = p.marker, zombie = m.extra && m.def.key === 'village' ? ' (zombie)' : '';
       tt.innerHTML = `<b>${m.def.name}${zombie}</b><div class="m">${m.x}, ${m.z}</div>`;
@@ -485,7 +490,7 @@ class App {
   }
   on3DHover(p) {
     if (!p) { $('tooltip').classList.add('hidden'); return; }
-    $('coords').textContent = this._coordText(p.wx, p.wz, p.y);
+    $('coords').textContent = this._coordText(p.wx, p.wz, p.y); this._ct = null;
     $('tooltip').classList.add('hidden');
   }
   onClick(p) {
