@@ -1,8 +1,8 @@
 // Offline cache: app shell is cache-first (versioned); the page itself is network-first.
-const VERSION = 'seedscape-v10';
+const VERSION = 'seedscape-v11';
 const SHELL = [
-  './', 'index.html', 'css/style.css', 'seedmap.wasm', 'engine.wasm', 'manifest.webmanifest',
-  'js/app.js', 'js/engine.js', 'js/worker.js', 'js/map2d.js', 'js/data.js', 'js/perf.js', 'js/mobile.js',
+  './', 'index.html', 'css/style.css', 'css/mc.css', 'fonts/seedscape-pixel.ttf', 'seedmap.wasm', 'engine.wasm', 'manifest.webmanifest',
+  'js/app.js', 'js/panels.js', 'js/theme.js', 'js/engine.js', 'js/worker.js', 'js/map2d.js', 'js/data.js', 'js/perf.js', 'js/mobile.js',
   'js/finder.js', 'js/sandbox.js', 'js/searchrun.js', 'js/view3d.js', 'js/game3d.js', 'js/mojang.js', 'js/rsengine.js', 'js/voxel.js',
   'vendor/three.module.min.js', 'vendor/OrbitControls.js', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
