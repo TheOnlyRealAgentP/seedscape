@@ -5,7 +5,7 @@ Minecraft seed map in the browser: biomes, structures, strongholds, slime chunks
 **Live:** https://theonlyrealagentp.github.io/seedscape/
 
 ## How it works
-- `wasm/seedmap.c` wraps [cubiomes](https://github.com/Cubitect/cubiomes) (MIT) and is compiled to WebAssembly with `zig cc` (see build below). Generation runs in a pool of Web Workers.
+- The 2D map and seed finder run on `mapgen/`, a Rust port of [cubiomes](https://github.com/Cubitect/cubiomes) (MIT): layered biomes for Beta 1.7–1.17, climate noise for 1.18+, Nether/End, structure placement and viability, strongholds, spawn and slime chunks. It compiles to `site/seedmap.wasm` (no imports) and runs in a pool of Web Workers. `mapgen/oracle/check.sh` replays ~39k calls through both cubiomes and the port and diffs the results; they match except for Beta 1.7 terrain, where cubiomes reads past its noise table and the port follows Java.
 - Bedrock structure placement is an independent implementation (MT19937 region RNG + per-structure salts) checked against reference data: 0 mismatches in 300k random placements vs. an open-source reference, 9/9 recorded Bedrock coordinates, and an in-game village list (seed 6666). Confidence per structure is shown in the UI.
 - `site/` is a static site (no build step). three.js is vendored for the 3D view.
 - The game-world 3D view runs on Seedscape's own engine in Rust (`engine/`), compiled to WebAssembly with one instance per worker. It downloads Minecraft's worldgen data, block models, textures and structure templates from Mojang's client jar at runtime (range requests, cached in IndexedDB); nothing from the game is hosted here.

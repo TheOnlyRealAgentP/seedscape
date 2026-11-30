@@ -1,12 +1,14 @@
-// Thin WebAssembly wrapper around cubiomes for Seedscape.
+// Reference: the old C wrapper around cubiomes (formerly wasm/seedmap.c). Only built by the oracle now.
 // One generator per Web Worker; all results are written to a shared static buffer.
-#include "../cubiomes/generator.h"
-#include "../cubiomes/finders.h"
-#include "../cubiomes/util.h"
+#include "../../cubiomes/generator.h"
+#include "../../cubiomes/finders.h"
+#include "../../cubiomes/util.h"
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef EXPORT
 #define EXPORT(name) __attribute__((export_name(#name)))
+#endif
 
 static Generator g;
 static SurfaceNoise sn;

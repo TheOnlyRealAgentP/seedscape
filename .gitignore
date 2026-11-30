@@ -4,3 +4,4 @@ research/
 .github/
 
 engine/target/
+mapgen/target/

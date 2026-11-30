@@ -1,0 +1,15 @@
+[package]
+name = "seedscape-mapgen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Minecraft biome and structure generation for Seedscape's map and seed finder: a Rust port of cubiomes (MIT, Cubitect) plus Bedrock placement"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
