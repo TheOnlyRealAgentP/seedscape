@@ -15,7 +15,7 @@ export class Engine {
   }
   _spawn(module) {
     return new Promise((resolve, reject) => {
-      const w = new Worker(new URL('./worker.js', import.meta.url));
+      const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
       w.onmessage = (e) => {
         const { id, ok, res, err } = e.data;
         if (id === 0) { if (ok) { this.workers.push(w); this.idle.push(w); resolve(); } else reject(err); return; }

@@ -4,7 +4,7 @@
 import { cacheGet, cacheSet } from './voxel.js';
 
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
-const CACHE_VER = 'mcdata-v2';
+const CACHE_VER = 'mcdata-v3';
 
 async function range(url, a, b) {
   const r = await fetch(url, { headers: { Range: `bytes=${a}-${b}` } });
@@ -57,7 +57,7 @@ export async function loadGameData(onProgress = () => {}) {
     const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
     const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
     const name = dec.decode(cd.subarray(p + 46, p + 46 + nl));
-    if (/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome)\/.+\.json$/.test(name) ||
+    if (/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition)\/.+\.json$/.test(name) ||
         /^assets\/minecraft\/textures\/block\/[^/]+\.png$/.test(name) ||
         /^assets\/minecraft\/textures\/colormap\/(grass|foliage)\.png$/.test(name)) want.push({ name, method, csize, off, nl });
     p += 46 + nl + xl + cl;
@@ -91,14 +91,21 @@ export async function loadGameData(onProgress = () => {}) {
 
 /** Split downloaded data into what the worldgen workers need (plain JSON). */
 export function worldgenPayload(data) {
-  const dec = new TextDecoder(), out = { version: data.version, densityFunctions: {}, noises: {}, noiseSettings: {}, biomes: {} };
+  const dec = new TextDecoder(), out = { version: data.version, densityFunctions: {}, noises: {}, noiseSettings: {}, biomes: {}, materialRules: {}, materialConditions: {} };
   for (const [path, bytes] of Object.entries(data.files)) {
-    const m = path.match(/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome)\/(.+)\.json$/);
+    const m = path.match(/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition)\/(.+)\.json$/);
     if (!m) continue;
     const id = 'minecraft:' + m[2], json = JSON.parse(dec.decode(bytes));
     if (m[1] === 'density_function') out.densityFunctions[id] = json;
     else if (m[1] === 'noise') out.noises[id] = json;
-    else if (m[1] === 'noise_settings') out.noiseSettings[id] = json;
+    else if (m[1] === 'noise_settings') {
+      // 26.x renamed preliminary_surface_level -> chunk_surface_level; deepslate reads the old name
+      const r = json.noise_router;
+      if (r && r.chunk_surface_level !== undefined && r.preliminary_surface_level === undefined) r.preliminary_surface_level = r.chunk_surface_level;
+      out.noiseSettings[id] = json;
+    }
+    else if (m[1] === 'material_rule') out.materialRules[id] = json;
+    else if (m[1] === 'material_condition') out.materialConditions[id] = json;
     else out.biomes[id] = { temperature: json.temperature, downfall: json.downfall, effects: json.effects || {}, sky: json.attributes?.['minecraft:visual/sky_color'] };
   }
   return out;
