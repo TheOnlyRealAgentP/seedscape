@@ -148,13 +148,35 @@ export class Game3D {
       want.push({ cx, cz, k, rev, score: d - dot * 2.5 + (c ? 3 : 0) });
     }
     want.sort((a, b) => a.score - b.score);
-    const limit = this.app.engine.size * 2;
+    const pool = this.app.engine, n = pool.size, limit = n * 2;
     const ep = this.epoch, base = this.app.genParams();
+    // Each worker owns scattered 4x4-chunk regions: decorating a chunk reads the terrain of the
+    // chunks around it, which a worker caches, so neighbours should go to the same worker.
+    const owner = (cx, cz) => n < 2 ? -1 : ((Math.imul(cx >> 2, 73856093) ^ Math.imul(cz >> 2, 19349663)) >>> 0) % n;
+    const per = new Array(n).fill(0);
+    for (const f of this.inflight.values()) if (f.w >= 0) per[f.w]++;
+    const picked = [];
     for (const w of want) {
-      if (this.inflight.size >= limit) break;
+      if (this.inflight.size + picked.length >= limit) break;
+      const o = owner(w.cx, w.cz);
+      if (o >= 0 && per[o] >= 2) continue;
+      if (o >= 0) per[o]++;
+      picked.push([w, o]);
+    }
+    // idle workers with nothing of their own take the nearest leftovers
+    for (const w of want) {
+      if (this.inflight.size + picked.length >= limit) break;
+      if (picked.some(([x]) => x === w)) continue;
+      const free = per.findIndex(c => c === 0);
+      if (free < 0) break;
+      per[free]++;
+      picked.push([w, free]);
+    }
+    for (const [w, o] of picked) {
       const job = { ...base, cx: w.cx, cz: w.cz, cutY: this.cutY, rev: w.rev, pieces: this._piecesFor(w.cx, w.cz) };
-      this.inflight.set(w.k, { cut: this.cutY, rev: w.rev });
-      this.app.engine.run('chunk', job, {
+      this.inflight.set(w.k, { cut: this.cutY, rev: w.rev, w: o });
+      pool.run('chunk', job, {
+        target: o >= 0 ? pool.workers[o] : undefined,
         priority: -200 + w.score,
         alive: () => ep === this.epoch && Math.hypot(w.cx - Math.floor(this.camera.position.x / 16), w.cz - Math.floor(this.camera.position.z / 16)) <= R + 1,
       }).then(r => { this.inflight.delete(w.k); if (ep === this.epoch) this._addChunk(r); })

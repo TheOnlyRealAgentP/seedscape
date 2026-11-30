@@ -4,7 +4,7 @@
 import { cacheGet, cacheSet } from './voxel.js';
 
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
-const CACHE_VER = 'mcdata-v4';
+const CACHE_VER = 'mcdata-v5';
 // jigsaw structures we can build from the game's templates
 const STRUCT_DIRS = 'village|pillager_outpost|bastion|ancient_city|trail_ruins|trial_chambers';
 
@@ -59,7 +59,7 @@ export async function loadGameData(onProgress = () => {}) {
     const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
     const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
     const name = dec.decode(cd.subarray(p + 46, p + 46 + nl));
-    if (/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition|template_pool|structure|structure_set|processor_list)\/.+\.json$/.test(name) ||
+    if (/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition|template_pool|structure|structure_set|processor_list|placed_feature|feature|block_state_provider)\/.+\.json$/.test(name) ||
         /^data\/minecraft\/tags\/(block|worldgen\/biome)\/.+\.json$/.test(name) ||
         new RegExp('^data/minecraft/structure/(' + STRUCT_DIRS + ')/.+[.]nbt$').test(name) ||
         /^assets\/minecraft\/(blockstates|models\/block)\/[^/]+\.json$/.test(name) ||
@@ -118,13 +118,14 @@ export function biomeInfo(data) {
  */
 export function engineBundle(data, tints, atlasModels) {
   const dec = new TextDecoder();
-  const cats = { density_function: {}, noise: {}, noise_settings: {}, material_rule: {}, material_condition: {}, template_pool: {}, structure: {}, structure_set: {}, processor_list: {}, tags_biome: {}, tags_block: {} };
+  const cats = { density_function: {}, noise: {}, noise_settings: {}, material_rule: {}, material_condition: {}, template_pool: {}, structure: {}, structure_set: {}, processor_list: {}, tags_biome: {}, tags_block: {}, placed_feature: {}, feature: {}, block_state_provider: {}, biome_features: {} };
   const files = {};
   for (const [path, bytes] of Object.entries(data.files)) {
     if (path.endsWith('.nbt')) { files[path] = bytes; continue; }
-    let m = path.match(/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|material_rule|material_condition|template_pool|structure|structure_set|processor_list)\/(.+)\.json$/);
+    let m = path.match(/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|material_rule|material_condition|template_pool|structure|structure_set|processor_list|placed_feature|feature|block_state_provider)\/(.+)\.json$/);
     let cat, id;
     if (m) { cat = m[1]; id = 'minecraft:' + m[2]; }
+    else if ((m = path.match(/^data\/minecraft\/worldgen\/biome\/(.+)\.json$/))) { cats.biome_features['minecraft:' + m[1]] = JSON.parse(dec.decode(bytes)).features || []; continue; }
     else if ((m = path.match(/^data\/minecraft\/tags\/worldgen\/biome\/(.+)\.json$/))) { cat = 'tags_biome'; id = 'minecraft:' + m[1]; }
     else if ((m = path.match(/^data\/minecraft\/tags\/block\/(.+)\.json$/))) { cat = 'tags_block'; id = 'minecraft:' + m[1]; }
     else continue;
