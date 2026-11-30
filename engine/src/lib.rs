@@ -27,6 +27,8 @@ pub struct Engine {
     pub structs: structures::Structures,
     pub world: Option<world::World>,
     pub world_key: (i64, i32, bool),
+    /// 0 off, 1 ores and structures, 2 structures only
+    pub xray: u8,
     pub out: Option<mesh::Output>,
     pub text: Vec<u8>,
     pub pending_files: Vec<(String, Vec<u8>)>,
@@ -42,6 +44,7 @@ impl Engine {
             structs: structures::Structures::new(),
             world: None,
             world_key: (0, 99, false),
+            xray: 0,
             out: None,
             text: vec![],
             pending_files: vec![],
@@ -57,7 +60,7 @@ impl Engine {
     }
     pub fn chunk(&mut self, cx: i32, cz: i32, cut: Option<i32>, pieces: &[Value]) -> Result<(), String> {
         let w = self.world.as_mut().ok_or("no world")?;
-        let o = mesh::build(&self.data, &mut self.reg, &mut self.models, &mut self.kinds, &mut self.structs, w, cx, cz, cut, pieces);
+        let o = mesh::build(&self.data, &mut self.reg, &mut self.models, &mut self.kinds, &mut self.structs, w, cx, cz, cut, pieces, self.xray);
         self.out = Some(o);
         Ok(())
     }
@@ -182,23 +185,31 @@ pub unsafe extern "C" fn eng_chunk(cx: i32, cz: i32, cut: i32, pp: *const u8, pn
         None => set_text("engine not initialised"),
     }
 }
-/// Output arrays of the last chunk: layer 0..2, which 0 positions 1 uvs 2 colours 3 indices.
+/// X-ray meshing for the following chunks: 0 off, 1 ores and structures, 2 structures only.
+#[no_mangle]
+pub extern "C" fn eng_set_xray(on: i32) {
+    if let Some(e) = eng() {
+        e.xray = on.clamp(0, 2) as u8;
+    }
+}
+/// Output arrays of the last chunk: layer 0..3 (opaque, cut-out, translucent, ghost) and 9 for
+/// the column heights; which 0 positions 1 uvs 2 colours 3 indices.
 #[no_mangle]
 pub extern "C" fn out_ptr(layer: usize, which: usize) -> *const u8 {
     let o = match eng().and_then(|e| e.out.as_ref()) { Some(o) => o, None => return std::ptr::null() };
-    if layer == 3 {
+    if layer == 9 {
         return o.heights.as_ptr() as *const u8;
     }
-    let l = &o.layers[layer.min(2)];
+    let l = &o.layers[layer.min(3)];
     match which { 0 => l.p.as_ptr() as *const u8, 1 => l.uv.as_ptr() as *const u8, 2 => l.c.as_ptr() as *const u8, _ => l.i.as_ptr() as *const u8 }
 }
 #[no_mangle]
 pub extern "C" fn out_len(layer: usize, which: usize) -> usize {
     let o = match eng().and_then(|e| e.out.as_ref()) { Some(o) => o, None => return 0 };
-    if layer == 3 {
+    if layer == 9 {
         return o.heights.len();
     }
-    let l = &o.layers[layer.min(2)];
+    let l = &o.layers[layer.min(3)];
     match which { 0 => l.p.len(), 1 => l.uv.len(), 2 => l.c.len(), _ => l.i.len() }
 }
 #[no_mangle]

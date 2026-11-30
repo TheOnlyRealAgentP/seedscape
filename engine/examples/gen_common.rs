@@ -53,3 +53,7 @@ pub fn engine(dir: &str) -> seedscape_engine::Engine {
     for (k, v) in nbt { e.data.nbt.insert(k, v); }
     e
 }
+
+/// Shared helper for the other examples (not run on its own).
+#[allow(dead_code)]
+pub fn main() {}

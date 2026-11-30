@@ -1,5 +1,6 @@
 //! Chunk pipeline after terrain: structure buildings, snow/ice, view cuts, then meshing with
-//! block models into three atlas layers (opaque, cut-out, translucent).
+//! block models into three atlas layers (opaque, cut-out, translucent), plus a faint "ghost"
+//! layer for the X-ray view (natural ground drawn as outlines).
 use crate::biome::Kind;
 use crate::blocks::{Registry, AIR, LAVA, WATER};
 use crate::data::{Data, Tint};
@@ -15,7 +16,7 @@ pub struct Layer {
     pub i: Vec<u32>,
 }
 pub struct Output {
-    pub layers: [Layer; 3],
+    pub layers: [Layer; 4],
     pub heights: Vec<i16>,
     pub sky: u32,
 }
@@ -109,7 +110,8 @@ impl<'a> BlockAccess for Access<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kinds, structs: &mut Structures, world: &mut World, cx: i32, cz: i32, cut: Option<i32>, pieces: &[Value]) -> Output {
+pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kinds, structs: &mut Structures, world: &mut World, cx: i32, cz: i32, cut: Option<i32>, pieces: &[Value], xray_mode: u8) -> Output {
+    let xray = xray_mode != 0;
     let mut ch = world.fill(cx, cz);
     crate::features::apply(d, reg, world, &mut ch);
     let (bx, bz) = (cx * 16, cz * 16);
@@ -289,8 +291,22 @@ pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kind
     if lo == i32::MAX {
         lo = min_y;
     }
-    let y_lo = match cut { Some(c) => (c - CUT_DEPTH).max(min_y), None => (lo - 3).max(min_y) };
+    let y_lo = match cut { Some(c) => (c - CUT_DEPTH).max(min_y), None => if xray { min_y } else { (lo - 3).max(min_y) } };
     let y_hi = (hi + 1).min(ch_top - 1);
+
+    // ---- X-ray: natural ground becomes a faint outline (class 1), water and small plants vanish
+    // (class 2), so ores, lava and buried structures show through ----
+    let mut class = vec![0u8; kv.len()];
+    let mut kv = kv;
+    let kv_full = kv.clone();
+    if xray {
+        for (i, c) in class.iter_mut().enumerate() {
+            *c = crate::features::xray_class(d, reg, world, i as u16, kv_full[i], xray_mode == 2);
+            if *c != 0 {
+                kv[i] = 0;
+            }
+        }
+    }
 
     // ---- meshing ----
     let kind_at = |ch: &Chunk, x: i32, y: i32, z: i32| -> u8 {
@@ -316,7 +332,7 @@ pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kind
         };
         AO[if a == 1 && b == 1 { 0 } else { (3 - (a + b + cc)) as usize }]
     };
-    let mut layers: [Layer; 3] = [0, 1, 2].map(|_| Layer { p: vec![], uv: vec![], c: vec![], i: vec![] });
+    let mut layers: [Layer; 4] = [0, 1, 2, 3].map(|_| Layer { p: vec![], uv: vec![], c: vec![], i: vec![] });
     let slot_uv = |name: &str| -> [f32; 4] {
         let s = *d.tex.get(name).unwrap_or(&0) as u32;
         let (cols, w, h) = (d.cols.max(1), (d.cols * 16) as f32, (d.rows * 16) as f32);
@@ -330,7 +346,7 @@ pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kind
         (4, [[0., 1., 0.], [0., 0., 0.], [0., 0., 1.], [0., 1., 1.]]), (5, [[1., 1., 1.], [1., 0., 1.], [1., 0., 0.], [1., 1., 0.]]),
     ];
     const FSH: [f32; 6] = [0.5, 1.0, 0.8, 0.8, 0.6, 0.6];
-    let push = |layers: &mut [Layer; 3], layer: usize, p: &[f32; 12], uv: &[f32; 8], col: &[f32; 12], flip: bool| {
+    let push = |layers: &mut [Layer; 4], layer: usize, p: &[f32; 12], uv: &[f32; 8], col: &[f32; 12], flip: bool| {
         let b = &mut layers[layer];
         let base = (b.p.len() / 3) as u32;
         b.p.extend_from_slice(p);
@@ -424,6 +440,68 @@ pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kind
                         col[v * 3 + 2] = lin(tc[2] * l);
                     }
                     push(&mut layers, (q.layer as usize).min(2), &p, &q.uv, &col, q.ao && lv[0] + lv[2] < lv[1] + lv[3]);
+                }
+            }
+        }
+    }
+    if xray {
+        // top of the ground per column, ignoring what X-ray hides (trees, plants, water)
+        let mut ground = vec![min_y - 1; A as usize];
+        for (c, gv) in ground.iter_mut().enumerate() {
+            let mut y = ch_top - 1;
+            while y >= min_y {
+                let b = ch.blocks[((y - min_y) * A) as usize + c] as usize;
+                if kv_full[b] != 0 && kv_full[b] != 2 && class[b] != 2 {
+                    break;
+                }
+                y -= 1;
+            }
+            *gv = y;
+        }
+        // ghost faces: natural ground facing air, water or a vanished plant (surface and cave walls)
+        for y in y_lo..=y_hi {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let id = ch.blocks[ch.idx(x, y, z)];
+                    if class[id as usize] != 1 {
+                        continue;
+                    }
+                    let b = models.get(d, reg, id).clone();
+                    let t = tints[(z * 16 + x) as usize];
+                    for q in &b.quads {
+                        if q.cull < 0 {
+                            continue;
+                        }
+                        let n = DV[q.cull as usize];
+                        let gy = y + n[1];
+                        let (gx, gz) = ((x + n[0]).clamp(-1, 16), (z + n[2]).clamp(-1, 16));
+                        let (open, surface) = if gy < min_y {
+                            (false, false)
+                        } else if gy >= ch_top {
+                            (true, true)
+                        } else {
+                            let nid = ch.blocks[ch.idx(gx, gy, gz)] as usize;
+                            let open = kv_full[nid] == 0 || kv_full[nid] == 2 || class[nid] == 2;
+                            (open, kv_full[nid] == 2 || gy > ground[((gz + 1) * W + (gx + 1)) as usize])
+                        };
+                        // structures only: just the ground's surface, not every cave wall
+                        if !open || (xray_mode == 2 && !surface) {
+                            continue;
+                        }
+                        let tint = match q.tint { 0 => 0xffffff, 1 => t.grass, 2 => t.foliage, 3 => t.water, v => v & 0xffffff };
+                        let tc = rgb(tint);
+                        let mut p = [0f32; 12];
+                        let mut col = [0f32; 12];
+                        for v in 0..4 {
+                            p[v * 3] = x as f32 + q.p[v * 3];
+                            p[v * 3 + 1] = y as f32 + q.p[v * 3 + 1];
+                            p[v * 3 + 2] = z as f32 + q.p[v * 3 + 2];
+                            col[v * 3] = lin(tc[0] * q.shade);
+                            col[v * 3 + 1] = lin(tc[1] * q.shade);
+                            col[v * 3 + 2] = lin(tc[2] * q.shade);
+                        }
+                        push(&mut layers, 3, &p, &q.uv, &col, false);
+                    }
                 }
             }
         }

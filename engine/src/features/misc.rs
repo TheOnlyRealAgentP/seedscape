@@ -18,6 +18,8 @@ pub fn place<'a>(g: &mut Gen<'a>, cf: &'a Value, p: P) -> bool {
         "huge_fungus" => huge_fungus(g, cf, p),
         "random_neighbor_spread" => neighbor_spread(g, cf, p),
         "chorus_plant" => chorus(g, p),
+        "ore" => ore(g, cf, p),
+        "scattered_ore" => scattered_ore(g, cf, p),
         "coral_tree" => coral_tree(g, cf.get("feature").unwrap_or(&Value::Null), p),
         "coral_claw" => coral_claw(g, cf.get("feature").unwrap_or(&Value::Null), p),
         _ => false,
@@ -666,6 +668,168 @@ fn coral_claw<'a>(g: &mut Gen<'a>, f: &'a Value, p: P) -> bool {
                 m = up(m, 1);
             }
         }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- ores
+
+/// Rule tests (`targets[].target`).
+fn rule<'a>(g: &mut Gen<'a>, v: &'a Value, b: u16, p: P) -> bool {
+    let t = v.get("predicate_type").and_then(|x| x.as_str()).unwrap_or("").trim_start_matches("minecraft:");
+    match t {
+        "always_true" => true,
+        "tag_match" => g.tag(b, v.get("tag").and_then(|x| x.as_str()).unwrap_or("")),
+        "block_match" => v.get("block").and_then(|x| x.as_str()).map(|s| crate::blocks::ns(s) == g.reg.name(b)).unwrap_or(false),
+        "blockstate_match" => {
+            let s = g.state(v.get("block_state").unwrap_or(&Value::Null));
+            s == b
+        }
+        "random_block_match" => {
+            let ok = v.get("block").and_then(|x| x.as_str()).map(|s| crate::blocks::ns(s) == g.reg.name(b)).unwrap_or(false);
+            ok && g.r.float() < num(v.get("probability"), 1.0) as f32
+        }
+        "random_blockstate_match" => {
+            let s = g.state(v.get("block_state").unwrap_or(&Value::Null));
+            s == b && g.r.float() < num(v.get("probability"), 1.0) as f32
+        }
+        "height_match" => {
+            let lo = v.get("min_inclusive").and_then(|x| x.as_i64()).unwrap_or(i64::MIN);
+            let hi = v.get("max_inclusive").and_then(|x| x.as_i64()).unwrap_or(i64::MAX);
+            (p[1] as i64) >= lo && (p[1] as i64) <= hi
+        }
+        "all_of" => v.get("rules").and_then(|x| x.as_array()).map(|a| a.iter().all(|r| rule(g, r, b, p))).unwrap_or(true),
+        "any_of" => v.get("rules").and_then(|x| x.as_array()).map(|a| a.iter().any(|r| rule(g, r, b, p))).unwrap_or(false),
+        "not" => !rule(g, v.get("rule").unwrap_or(&Value::Null), b, p),
+        _ => false,
+    }
+}
+
+/// `OreFeature.canPlaceOre`, then place: true if a target took the block.
+fn try_ore<'a>(g: &mut Gen<'a>, cf: &'a Value, discard: f32, p: P) -> bool {
+    let b = g.get(p);
+    for t in cf.get("targets").and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+        if !rule(g, t.get("target").unwrap_or(&Value::Null), b, p) {
+            continue;
+        }
+        let skip_air = if discard <= 0.0 { true } else if discard >= 1.0 { false } else { g.r.float() >= discard };
+        if !skip_air && ALL_DIRS.iter().any(|d| g.is_air(add(p, *d))) {
+            continue;
+        }
+        let s = g.state(t.get("state").unwrap_or(&Value::Null));
+        g.set(p, s);
+        return true;
+    }
+    false
+}
+
+fn ore<'a>(g: &mut Gen<'a>, cf: &'a Value, pos: P) -> bool {
+    let size = cf.get("size").and_then(|x| x.as_i64()).unwrap_or(8) as i32;
+    let discard = num(cf.get("discard_chance_on_air_exposure"), 0.0) as f32;
+    let f = g.r.float() * std::f32::consts::PI;
+    let f1 = size as f32 / 8.0;
+    let i = ((size as f32 / 16.0 * 2.0 + 1.0) / 2.0).ceil() as i32;
+    let (sx, cz) = ((f as f64).sin() * f1 as f64, (f as f64).cos() * f1 as f64);
+    let (x0, x1) = (pos[0] as f64 + sx, pos[0] as f64 - sx);
+    let (z0, z1) = (pos[2] as f64 + cz, pos[2] as f64 - cz);
+    let y0 = (pos[1] + g.r.int(3) - 2) as f64;
+    let y1 = (pos[1] + g.r.int(3) - 2) as f64;
+    let k = pos[0] - f1.ceil() as i32 - i;
+    let l = pos[1] - 2 - i;
+    let i1 = pos[2] - f1.ceil() as i32 - i;
+    let j1 = 2 * (f1.ceil() as i32 + i);
+    let mut ok = false;
+    'f: for x in k..=k + j1 {
+        for z in i1..=i1 + j1 {
+            if l <= g.height(1, x, z) {
+                ok = true;
+                break 'f;
+            }
+        }
+    }
+    if !ok {
+        return false;
+    }
+    let n = size.max(1) as usize;
+    let mut a = vec![0f64; n * 4];
+    for kk in 0..n {
+        let t = kk as f32 / n as f32;
+        let d3 = g.r.double() * n as f64 / 16.0;
+        let d4 = ((mth_sin(std::f32::consts::PI * t) + 1.0) as f64 * d3 + 1.0) / 2.0;
+        a[kk * 4] = x0 + (x1 - x0) * t as f64;
+        a[kk * 4 + 1] = y0 + (y1 - y0) * t as f64;
+        a[kk * 4 + 2] = z0 + (z1 - z0) * t as f64;
+        a[kk * 4 + 3] = d4;
+    }
+    for p in 0..n.saturating_sub(1) {
+        if a[p * 4 + 3] <= 0.0 {
+            continue;
+        }
+        for q in p + 1..n {
+            if a[q * 4 + 3] <= 0.0 {
+                continue;
+            }
+            let (dx, dy, dz, dr) = (a[p * 4] - a[q * 4], a[p * 4 + 1] - a[q * 4 + 1], a[p * 4 + 2] - a[q * 4 + 2], a[p * 4 + 3] - a[q * 4 + 3]);
+            if dr * dr > dx * dx + dy * dy + dz * dz {
+                if dr > 0.0 { a[q * 4 + 3] = -1.0 } else { a[p * 4 + 3] = -1.0 }
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut placed = 0;
+    for j in 0..n {
+        let r = a[j * 4 + 3];
+        if r < 0.0 {
+            continue;
+        }
+        let (cx, cy, cz) = (a[j * 4], a[j * 4 + 1], a[j * 4 + 2]);
+        let xa = ((cx - r).floor() as i32).max(k);
+        let ya = ((cy - r).floor() as i32).max(l);
+        let za = ((cz - r).floor() as i32).max(i1);
+        let xb = ((cx + r).floor() as i32).max(xa);
+        let yb = ((cy + r).floor() as i32).max(ya);
+        let zb = ((cz + r).floor() as i32).max(za);
+        for x in xa..=xb {
+            let d5 = (x as f64 + 0.5 - cx) / r;
+            if d5 * d5 >= 1.0 {
+                continue;
+            }
+            for y in ya..=yb {
+                let d6 = (y as f64 + 0.5 - cy) / r;
+                if d5 * d5 + d6 * d6 >= 1.0 {
+                    continue;
+                }
+                for z in za..=zb {
+                    let d7 = (z as f64 + 0.5 - cz) / r;
+                    if d5 * d5 + d6 * d6 + d7 * d7 < 1.0 && y >= g.min_y && y < g.max_y && seen.insert([x, y, z]) {
+                        // only where the game's region allows writes
+                        if (x >> 4) - g.cx > 1 || g.cx - (x >> 4) > 1 || (z >> 4) - g.cz > 1 || g.cz - (z >> 4) > 1 {
+                            continue;
+                        }
+                        if try_ore(g, cf, discard, [x, y, z]) {
+                            placed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    placed > 0
+}
+
+fn scattered_ore<'a>(g: &mut Gen<'a>, cf: &'a Value, pos: P) -> bool {
+    let size = cf.get("size").and_then(|x| x.as_i64()).unwrap_or(1) as i32;
+    let discard = num(cf.get("discard_chance_on_air_exposure"), 0.0) as f32;
+    let n = g.r.int(size + 1);
+    for j in 0..n {
+        let m = j.min(7) as f32;
+        let mut o = [0i32; 3];
+        for v in o.iter_mut() {
+            let a = g.r.float();
+            let b = g.r.float();
+            *v = ((a - b) * m + 0.5).floor() as i32;
+        }
+        try_ore(g, cf, discard, add(pos, o));
     }
     true
 }

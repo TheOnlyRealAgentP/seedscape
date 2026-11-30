@@ -153,12 +153,17 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 @media (max-width: 860px) {
   :root { --sheet-peek: 112px; }
   html, body { overscroll-behavior: none; }
-  #app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .topbar, .stage { min-width: 0; }
+  .seed-form { min-width: 0; }
   .topbar { padding: calc(6px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 6px calc(8px + env(safe-area-inset-left)); gap: 6px; }
   .brand span:last-child { display: none; }
   .seed-form { flex: 1 1 0; max-width: none; }
   .seed-form .btn.primary { padding: 8px 12px; }
-  .controls { display: flex; gap: 6px; order: 20; flex-basis: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; scroll-snap-type: x proximity; }
+  /* the controls wrap onto a second line instead of scrolling out of sight */
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; order: 20; flex-basis: 100%; min-width: 0; }
+  .controls .seg button { padding: 6px 9px; }
+  .controls .select { max-width: 150px; padding-top: 6px; padding-bottom: 6px; }
   .controls::-webkit-scrollbar { display: none; }
   .controls > * { flex: none; scroll-snap-align: start; }
   .stage { grid-column: 1; grid-row: 2; }
@@ -189,11 +194,19 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
   .hud-tl { top: auto; bottom: calc(var(--sheet-peek) + 64px + env(safe-area-inset-bottom)); }
 }
 .p3-toggle { display: none; width: 100%; background: none; border: 0; color: var(--mute); text-align: left; padding: 2px 0 6px; cursor: pointer; font-size: 12px; }
-@media (max-width: 860px) and (orientation: landscape) and (max-height: 520px) {
+@media (max-width: 960px) and (orientation: landscape) and (max-height: 520px) {
   :root { --sheet-peek: 52px; }
   .sidebar { left: auto; width: min(420px, 60vw); height: 92dvh; }
-  .controls { flex-basis: auto; order: 0; }
-  .seed-form { flex: 1 1 200px; }
+  /* one header row: seed box, then the controls scrolling sideways */
+  .topbar { flex-wrap: nowrap; padding-top: calc(4px + env(safe-area-inset-top)); padding-bottom: 4px; }
+  .brand { display: none; }
+  .seed-form { flex: 0 1 190px; }
+  .seed-form .icon-btn { display: none; }
+  .controls { flex: 1 1 0; flex-basis: 0; order: 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .controls::-webkit-scrollbar { display: none; }
+  .controls .seg button { padding: 5px 7px; }
+  .controls .select { max-width: 112px; }
+  .seed-form { flex-basis: 170px; }
 }
 @media (prefers-reduced-motion: reduce) { .sidebar, .boot.gone { transition: none; } }
 
@@ -213,6 +226,9 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .g3d-panel select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 4px 6px; }
 .g3d-panel .btn { padding: 5px 10px; font-size: 12.5px; }
 .g3d-cut span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.g3d-panel label.g3d-xray { flex-direction: row; align-items: center; gap: 6px; justify-content: space-between; }
+.g3d-hud.xray .g3d-xray { color: #7fe0ff; }
+.g3d-hud.xray .g3d-xray select { border-color: #7fe0ff; }
 .g3d-cut b { color: var(--fg, #fff); font-family: var(--mono); min-width: 2.5em; }
 .g3d-cut input[type=range] { width: 150px; }
 .g3d-btns { position: absolute; right: 14px; bottom: 70px; display: none; flex-direction: column; gap: 10px; pointer-events: auto; }
@@ -227,7 +243,12 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
   .g3d-btns { bottom: calc(var(--sheet-peek) + 60px + env(safe-area-inset-bottom)); }
   .g3d-panel { top: 8px; right: 8px; padding: 6px 8px; }
   .g3d-panel .btn[data-r="go"] { display: none; }
+  .g3d-panel { max-height: calc(100% - var(--sheet-peek) - 24px - env(safe-area-inset-bottom)); overflow-y: auto; }
+  .g3d-panel.collapsed > :not(.g3d-toggle) { display: none; }
+  .g3d-panel .g3d-toggle { display: block; }
+  body.mode3d .g3d-load { top: 100px; }
 }
+.g3d-toggle { display: none; background: none; border: 0; color: var(--mute); text-align: left; padding: 2px 0; cursor: pointer; font-size: 12.5px; }
 
 .style3d-seg { position: absolute; left: 12px; top: 46px; z-index: 3; }
 @media (max-width: 860px) { .style3d-seg { top: 8px; left: 8px; } .g3d-pos { } }

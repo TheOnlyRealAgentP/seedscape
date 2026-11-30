@@ -42,7 +42,7 @@ fn main() {
             let w = e.world.as_mut().unwrap();
             let b = w.block_biome(cx * 16 + 8, 64, cz * 16 + 8);
             let list = seedscape_engine::features::decorate(&e.data, &mut e.reg, w, cx, cz);
-            for (_, id) in list.iter() {
+            for (_, id, _) in list.iter() {
                 *counts.entry(e.reg.name(*id).trim_start_matches("minecraft:").to_string()).or_default() += 1;
             }
             println!("chunk ({cx},{cz}) {} writes {} in {:?}", seedscape_engine::biome::name_of(b), list.len(), t1.elapsed());

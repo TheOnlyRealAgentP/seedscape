@@ -193,7 +193,7 @@ impl Proto {
 pub struct Cache {
     protos: HashMap<(i32, i32), Rc<Proto>>,
     porder: VecDeque<(i32, i32)>,
-    decor: HashMap<(i32, i32), Rc<Vec<(P, u16)>>>,
+    decor: HashMap<(i32, i32), Rc<Vec<(P, u16, bool)>>>,
     dorder: VecDeque<(i32, i32)>,
     pub fx: Option<Box<Feats>>,
 }
@@ -436,7 +436,9 @@ impl Feats {
         }
         let r = match d.placed.get(id) {
             Some(pf) if id != "minecraft:freeze_top_layer" => {
-                id == "minecraft:vines"
+                let cf = match pf.get("feature") { Some(Value::String(s)) => d.features.get(&crate::blocks::ns(s)), other => other };
+                let ore = cf.map(|c| matches!(typ(c), "ore" | "scattered_ore")).unwrap_or(false);
+                id == "minecraft:vines" || ore
                     || pf.get("placement").and_then(|x| x.as_array()).map(|a| a.iter().any(|m| matches!(typ(m), "heightmap" | "count_on_every_layer"))).unwrap_or(false)
             }
             _ => false,
@@ -497,6 +499,9 @@ pub struct Gen<'a> {
     pub top: Option<&'a str>,
     pub min_y: i32,
     pub max_y: i32,
+    /// Inside an ore feature: its writes are marked (they're re-checked against the real chunk).
+    pub ore: bool,
+    ore_marks: HashSet<P>,
 }
 
 /// Heightmap kinds: 0 world surface, 1 ocean floor, 2 motion blocking, 3 motion blocking (no leaves).
@@ -539,6 +544,11 @@ impl<'a> Gen<'a> {
         }
         if self.writes.insert(p, b).is_none() {
             self.log.push(p);
+        }
+        if self.ore {
+            self.ore_marks.insert(p);
+        } else if !self.ore_marks.is_empty() {
+            self.ore_marks.remove(&p);
         }
         let c = (p[0], p[2]);
         let m = self.colmax.entry(c).or_insert(i32::MIN);
@@ -1297,6 +1307,13 @@ impl<'a> Gen<'a> {
                 }
                 true
             }
+            "ore" | "scattered_ore" => {
+                let was = self.ore;
+                self.ore = true;
+                let r = misc::place(self, cf, p);
+                self.ore = was;
+                r
+            }
             "tree" => trees::tree(self, cf, p),
             "fallen_tree" => trees::fallen_tree(self, cf, p),
             _ => misc::place(self, cf, p),
@@ -1317,7 +1334,7 @@ pub fn decoration_seed(r: &mut WgRand, seed: i64, x: i32, z: i32) -> i64 {
 }
 
 /// Decorate chunk (cx, cz): the blocks its features write (into the 3x3 chunks around it).
-pub fn decorate(d: &Data, reg: &mut Registry, w: &mut World, cx: i32, cz: i32) -> Rc<Vec<(P, u16)>> {
+pub fn decorate(d: &Data, reg: &mut Registry, w: &mut World, cx: i32, cz: i32) -> Rc<Vec<(P, u16, bool)>> {
     if let Some(v) = w.deco.decor.get(&(cx, cz)) {
         return v.clone();
     }
@@ -1327,7 +1344,7 @@ pub fn decorate(d: &Data, reg: &mut Registry, w: &mut World, cx: i32, cz: i32) -
     let out = {
         let mut g = Gen {
             d, reg, fx: &mut fx, w, cx, cz, writes: HashMap::new(), log: vec![], colmax: HashMap::new(), hcache: HashMap::new(), last: None,
-            r: WgRand::new(0), top: None, min_y, max_y,
+            r: WgRand::new(0), top: None, min_y, max_y, ore: false, ore_marks: HashSet::new(),
         };
         let seed = g.w.seed;
         let ds = decoration_seed(&mut g.r, seed, cx * 16, cz * 16);
@@ -1348,9 +1365,9 @@ pub fn decorate(d: &Data, reg: &mut Registry, w: &mut World, cx: i32, cz: i32) -
                 }
             }
         }
-        let mut out: Vec<(P, u16)> = Vec::with_capacity(g.log.len());
+        let mut out: Vec<(P, u16, bool)> = Vec::with_capacity(g.log.len());
         for p in &g.log {
-            out.push((*p, g.writes[p]));
+            out.push((*p, g.writes[p], g.ore_marks.contains(p)));
         }
         out
     };
@@ -1375,12 +1392,92 @@ pub fn apply(d: &Data, reg: &mut Registry, w: &mut World, ch: &mut Chunk) {
     for dz in -1..=1 {
         for dx in -1..=1 {
             let list = decorate(d, reg, w, ch.cx + dx, ch.cz + dz);
-            for (p, b) in list.iter() {
+            for (p, b, ore) in list.iter() {
                 let (lx, lz) = (p[0] - x0, p[2] - z0);
                 if (-1..=16).contains(&lx) && (-1..=16).contains(&lz) {
-                    ch.set(lx, p[1], lz, *b);
+                    let b = if *ore {
+                        match ore_on(d, reg, w, ch.get(lx, p[1], lz), *b) {
+                            Some(b) => b,
+                            None => continue,
+                        }
+                    } else {
+                        *b
+                    };
+                    ch.set(lx, p[1], lz, b);
                 }
             }
         }
     }
+}
+
+/// Ores are placed against approximate deep terrain (below the band everything reads as stone):
+/// fit them to the real block — nothing in caves or fluids, deepslate variants in deepslate.
+fn ore_on(d: &Data, reg: &mut Registry, w: &mut World, actual: u16, ore: u16) -> Option<u16> {
+    let fx = w.deco.fx.as_mut()?;
+    let f = fx.flags(d, reg, actual);
+    if f & 7 != 0 {
+        return None;
+    }
+    let base = fx.has_tag(d, reg, actual, "base_stone_overworld") || fx.has_tag(d, reg, actual, "base_stone_nether");
+    if !base {
+        return None;
+    }
+    let an = reg.name(actual).to_string();
+    let on = reg.name(ore).to_string();
+    if an == "minecraft:deepslate" {
+        if let Some(short) = on.strip_prefix("minecraft:") {
+            if short.ends_with("_ore") && !short.starts_with("deepslate_") {
+                if d.blockstates.contains_key(&format!("deepslate_{}", short)) {
+                    return Some(reg.parse(&format!("minecraft:deepslate_{}", short)));
+                }
+                return None;
+            }
+        }
+    }
+    Some(ore)
+}
+
+/// X-ray class of a block: 0 shown, 1 natural ground (drawn as a faint outline), 2 hidden
+/// (water, trees and plants; ores too when only structures are wanted).
+pub fn xray_class(d: &Data, reg: &mut Registry, w: &mut World, id: u16, kind: u8, hide_ores: bool) -> u8 {
+    if kind == 0 || kind == 3 {
+        return 0;
+    }
+    if kind == 2 {
+        return 2;
+    }
+    if w.deco.fx.is_none() {
+        w.deco.fx = Some(Box::new(Feats::new(d, w.kind)));
+    }
+    let fx = w.deco.fx.as_mut().unwrap();
+    let n = reg.states[id as usize].short().to_string();
+    if hide_ores && (fx.has_tag(d, reg, id, "ores") || matches!(n.as_str(), "ancient_debris" | "raw_iron_block" | "raw_copper_block" | "nether_quartz_ore" | "nether_gold_ore" | "gilded_blackstone")) {
+        return 2;
+    }
+    for t in ["leaves", "replaceable", "replaceable_by_trees", "flowers", "small_flowers", "saplings", "overworld_natural_logs", "crimson_stems", "warped_stems", "wart_blocks", "cave_vines"] {
+        if fx.has_tag(d, reg, id, t) {
+            return 2;
+        }
+    }
+    if matches!(n.as_str(), "kelp" | "kelp_plant" | "sea_pickle" | "lily_pad" | "sugar_cane" | "moss_carpet" | "pale_moss_carpet" | "pale_hanging_moss" | "sweet_berry_bush" | "cocoa" | "brown_mushroom" | "red_mushroom" | "pink_petals" | "wildflowers"
+        | "red_mushroom_block" | "brown_mushroom_block" | "mushroom_stem" | "bamboo" | "cactus" | "cactus_flower" | "chorus_plant" | "chorus_flower" | "shroomlight"
+        | "bee_nest" | "mangrove_roots" | "muddy_mangrove_roots" | "creaking_heart" | "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant"
+        | "crimson_roots" | "warped_roots" | "nether_sprouts" | "crimson_fungus" | "warped_fungus" | "glow_lichen" | "hanging_roots" | "big_dripleaf" | "big_dripleaf_stem"
+        | "small_dripleaf" | "spore_blossom" | "azalea" | "flowering_azalea" | "pumpkin" | "melon") {
+        return 2;
+    }
+    for t in ["base_stone_overworld", "base_stone_nether", "dirt", "substrate_overworld", "sand", "terracotta", "badlands_terracotta", "ice", "snow"] {
+        if fx.has_tag(d, reg, id, t) {
+            return 1;
+        }
+    }
+    if matches!(
+        n.as_str(),
+        "gravel" | "clay" | "sandstone" | "red_sandstone" | "calcite" | "dripstone_block" | "end_stone" | "soul_sand" | "soul_soil" | "bedrock" | "snow_block"
+            | "powder_snow" | "packed_ice" | "blue_ice" | "mud" | "podzol" | "mycelium" | "grass_block" | "smooth_basalt" | "magma_block" | "crimson_nylium"
+            | "warped_nylium" | "nether_wart_block" | "warped_wart_block" | "moss_block" | "pale_moss_block" | "rooted_dirt" | "coarse_dirt" | "suspicious_sand" | "suspicious_gravel"
+    ) {
+        return 1;
+    }
+    0
 }

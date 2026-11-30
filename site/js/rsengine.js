@@ -59,12 +59,13 @@ export function engineChunk(j) {
     setWorld(j);
     let pp = 0, pn = 0;
     if (j.pieces && j.pieces.length) { const b = enc.encode(JSON.stringify(j.pieces)); pp = put(b); pn = b.length; }
+    if (ex.eng_set_xray) ex.eng_set_xray(j.xray | 0);
     const r = ex.eng_chunk(j.cx, j.cz, j.cutY == null ? -2147483648 : j.cutY, pp, pn);
     if (pn) ex.dealloc(pp, pn);
     if (r !== 0) throw new Error('engine: ' + text(r));
     const mem = ex.memory.buffer, meshes = [], transfer = [];
     const f32 = (layer, which) => new Float32Array(mem, ex.out_ptr(layer, which), ex.out_len(layer, which)).slice();
-    for (let layer = 0; layer < 3; layer++) {
+    for (let layer = 0; layer < 4; layer++) {
       const ni = ex.out_len(layer, 3);
       if (!ni) { meshes.push(null); continue; }
       const p = f32(layer, 0), uv = f32(layer, 1), c = f32(layer, 2);
@@ -73,9 +74,9 @@ export function engineChunk(j) {
       meshes.push({ p: p.buffer, uv: uv.buffer, c: c.buffer, i: i.buffer, i32: i instanceof Uint32Array });
       transfer.push(p.buffer, uv.buffer, c.buffer, i.buffer);
     }
-    const heights = new Int16Array(mem, ex.out_ptr(3, 0), ex.out_len(3, 0)).slice();
+    const heights = new Int16Array(mem, ex.out_ptr(9, 0), ex.out_len(9, 0)).slice();
     transfer.push(heights.buffer);
-    return { __transfer: transfer, meshes, heights: heights.buffer, sky: ex.out_sky(), cx: j.cx, cz: j.cz, cut: j.cutY ?? null, rev: j.rev };
+    return { __transfer: transfer, meshes, heights: heights.buffer, sky: ex.out_sky(), cx: j.cx, cz: j.cz, cut: j.cutY ?? null, xray: j.xray | 0, rev: j.rev };
   });
 }
 

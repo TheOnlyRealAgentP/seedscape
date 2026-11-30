@@ -23,7 +23,7 @@ export class Game3D {
     this.world = new THREE.Group(); this.scene.add(this.world);
     this.markerGroup = new THREE.Group(); this.scene.add(this.markerGroup);
     this.chunks = new Map(); this.inflight = new Map(); this.layouts = new Map(); this.chunkRev = new Map();
-    this.cutY = null;
+    this.cutY = null; this.xray = 0;
     this.yaw = 0; this.pitch = -0.35; this.keys = new Set(); this.speed = 20;
     this.renderDist = PERF.touch ? (PERF.low ? 5 : 7) : 10;
     this.active = false; this.ready = false; this.epoch = 0;
@@ -78,6 +78,8 @@ export class Game3D {
       new THREE.MeshBasicMaterial({ map: t, vertexColors: true }),
       new THREE.MeshBasicMaterial({ map: t, vertexColors: true, alphaTest: 0.5 }),
       new THREE.MeshBasicMaterial({ map: t, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+      // X-ray: natural ground as a faint see-through skin
+      new THREE.MeshBasicMaterial({ map: t, vertexColors: true, transparent: true, opacity: 0.14, depthWrite: false }),
     ];
   }
 
@@ -90,9 +92,11 @@ export class Game3D {
     const s = this.app.state;
     this.dim = s.dim;
     const sky = s.dim === 0 ? 0x78a7ff : s.dim === -1 ? 0x330808 : 0x0b0614;
-    this.scene.background = new THREE.Color(sky);
+    this.skyColor = new THREE.Color(sky);
+    this.scene.background = this.skyColor.clone();
     this.fogColor = new THREE.Color(s.dim === 0 ? 0xc0d8ff : sky);
-    this.scene.fog = new THREE.Fog(this.fogColor, this.renderDist * 16 * 0.55, this.renderDist * 16 * 0.98);
+    this.scene.fog = new THREE.Fog(this.fogColor.clone(), this.renderDist * 16 * 0.55, this.renderDist * 16 * 0.98);
+    this._xraySky();
     this.camera.far = this.renderDist * 16 * 1.2; this.camera.updateProjectionMatrix();
     if (this.dim !== this._cutDim) { this._cutDim = this.dim; this._syncCutUI(); }
     this.teleport(cx, cz, opts);
@@ -140,9 +144,9 @@ export class Game3D {
       const cx = ccx + dx, cz = ccz + dz, k = `${cx},${cz}`;
       const c = this.chunks.get(k), rev = this.chunkRev.get(k) || 0;
       if (!c) missing++;
-      if (c && c.cut === this.cutY && c.rev >= rev) continue;
+      if (c && c.cut === this.cutY && (c.xr || 0) === this.xray && c.rev >= rev) continue;
       const f = this.inflight.get(k);
-      if (f && f.cut === this.cutY && f.rev >= rev) continue;
+      if (f && f.cut === this.cutY && (f.xr || 0) === this.xray && f.rev >= rev) continue;
       if (!c && this._nearPendingLayout(cx, cz)) continue; // wait for the building plan instead of generating twice
       const dot = d > 0 ? (dx * fwd.x + dz * fwd.z) / (d * Math.hypot(fwd.x, fwd.z) || 1) : 1;
       want.push({ cx, cz, k, rev, score: d - dot * 2.5 + (c ? 3 : 0) });
@@ -173,8 +177,8 @@ export class Game3D {
       picked.push([w, free]);
     }
     for (const [w, o] of picked) {
-      const job = { ...base, cx: w.cx, cz: w.cz, cutY: this.cutY, rev: w.rev, pieces: this._piecesFor(w.cx, w.cz) };
-      this.inflight.set(w.k, { cut: this.cutY, rev: w.rev, w: o });
+      const job = { ...base, cx: w.cx, cz: w.cz, cutY: this.cutY, xray: this.xray, rev: w.rev, pieces: this._piecesFor(w.cx, w.cz) };
+      this.inflight.set(w.k, { cut: this.cutY, xr: this.xray, rev: w.rev, w: o });
       pool.run('chunk', job, {
         target: o >= 0 ? pool.workers[o] : undefined,
         priority: -200 + w.score,
@@ -199,14 +203,16 @@ export class Game3D {
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, this.mats[layer]);
       if (layer === 2) mesh.renderOrder = 1;
+      if (layer === 3) mesh.renderOrder = 2;
       g.add(mesh);
     });
     const heights = new Int16Array(r.heights);
     const k = `${r.cx},${r.cz}`;
     const old = this.chunks.get(k);
-    if (old && (old.rev > r.rev || (old.cut === this.cutY && r.cut !== this.cutY))) { this._dispose(g); return; } // a newer version is already shown
+    const cur = (x) => x.cut === this.cutY && (x.xr || 0) === this.xray;
+    if (old && (old.rev > r.rev || (cur(old) && !cur(r)))) { this._dispose(g); return; } // a newer version is already shown
     if (old) this._dispose(old.group);
-    this.chunks.set(k, { group: g, heights, cx: r.cx, cz: r.cz, cut: r.cut, rev: r.rev });
+    this.chunks.set(k, { group: g, heights, cx: r.cx, cz: r.cz, cut: r.cut, xr: r.xray || 0, rev: r.rev });
     this.world.add(g);
     if (this._pendingDrop) {
       const p = this.camera.position, h = this.surfaceAt(p.x, p.z);
@@ -261,6 +267,21 @@ export class Game3D {
   setCut(y) {
     this.cutY = y;
     this._lastStream = 0;
+  }
+  /** X-ray: natural ground becomes a faint skin so what's buried shows: 0 off, 1 ores and
+   *  structures, 2 structures only. */
+  setXray(mode) {
+    this.xray = Math.max(0, Math.min(2, +mode || 0));
+    if (this.xrayEl) this.xrayEl.value = String(this.xray);
+    this.hud?.classList.toggle('xray', this.xray > 0);
+    this._lastStream = 0;
+    this._xraySky();
+  }
+  _xraySky() {
+    if (!this.skyColor || !this.scene.fog) return;
+    const dark = new THREE.Color(0x0d1218);
+    this.scene.background.copy(this.xray ? dark : this.skyColor);
+    this.scene.fog.color.copy(this.xray ? dark : this.fogColor);
   }
 
   // ---------- structures as beacons ----------
@@ -376,6 +397,7 @@ export class Game3D {
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) { this.keys.add(e.code); e.preventDefault(); }
       if (e.code === 'KeyF') this.flyToTarget();
       if (e.code === 'KeyM') this.app.exitGameToMap();
+      if (e.code === 'KeyX') this.setXray((this.xray + 1) % 3);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
@@ -431,22 +453,30 @@ export class Game3D {
       <div class="g3d-target" data-r="target"></div>
       <div class="g3d-load" data-r="load"></div>
       <div class="g3d-pos" data-r="pos"></div>
-      <div class="g3d-hint" data-r="hint">${PERF.touch ? 'Left thumb: move · right thumb: look · ▲▼ fly up/down' : 'Click to look around · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Space</kbd>/<kbd>Shift</kbd> up/down · <kbd>Ctrl</kbd> faster · scroll = speed · <kbd>F</kbd> fly to the structure in your sights · <kbd>M</kbd> map · <kbd>Esc</kbd> release'}</div>
+      <div class="g3d-hint" data-r="hint">${PERF.touch ? 'Left thumb: move · right thumb: look · ▲▼ fly up/down' : 'Click to look around · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Space</kbd>/<kbd>Shift</kbd> up/down · <kbd>Ctrl</kbd> faster · scroll = speed · <kbd>F</kbd> fly to the structure in your sights · <kbd>X</kbd> X-ray · <kbd>M</kbd> map · <kbd>Esc</kbd> release'}</div>
       <div class="g3d-btns">
         <button data-r="up" aria-label="Fly up">▲</button><button data-r="down" aria-label="Fly down">▼</button>
       </div>
       <div class="g3d-joy hidden" data-r="joy"><span></span></div>
       <div class="g3d-panel">
+        <button class="g3d-toggle" type="button" data-r="tog">⚙ Options ▾</button>
         <label>View distance <select data-r="dist"></select></label>
         <button class="btn" data-r="birds">Bird's-eye</button>
         <button class="btn" data-r="center">Map centre</button>
         <button class="btn" data-r="go" title="Fly to the structure in your sights (F)">Go to target</button>
+        <label class="g3d-xray" title="See through the ground: ores, lava, caves and buried structures (X cycles)">X-ray <select data-r="xray"><option value="0">Off</option><option value="1">Ores &amp; structures</option><option value="2">Structures only</option></select></label>
         <label class="g3d-cut"><span><input type="checkbox" data-r="cutOn"> Cut away above Y <b data-r="cutV"></b></span><input type="range" data-r="cut" step="1"></label>
         <button class="btn" data-r="map" title="Back to the map at this spot (M)">Map</button>
       </div>`;
     this.el.appendChild(hud);
     const q = (r) => hud.querySelector(`[data-r="${r}"]`);
     this.targetEl = q('target'); this.loadEl = q('load'); this.posEl = q('pos'); this.hint = q('hint'); this.joyEl = q('joy');
+    // on phones the options fold away so they don't cover the world
+    const panel = hud.querySelector('.g3d-panel'), tog = q('tog');
+    const setTog = () => { tog.textContent = panel.classList.contains('collapsed') ? '⚙ Options ▾' : '⚙ Options ▴'; };
+    tog.onclick = () => { panel.classList.toggle('collapsed'); setTog(); };
+    if (matchMedia('(max-width: 860px)').matches) panel.classList.add('collapsed');
+    setTog();
     const dist = q('dist');
     for (const d of [4, 6, 8, 10, 12, 16, 20]) { const o = document.createElement('option'); o.value = d; o.textContent = `${d} chunks`; dist.append(o); }
     dist.value = this.renderDist;
@@ -455,6 +485,7 @@ export class Game3D {
     q('center').onclick = () => this.teleport(this.app.map.cx, this.app.map.cz);
     q('go').onclick = () => this.flyToTarget();
     q('map').onclick = () => this.app.exitGameToMap();
+    this.xrayEl = q('xray'); this.xrayEl.onchange = () => this.setXray(+this.xrayEl.value);
     this.cutOn = q('cutOn'); this.cutR = q('cut'); this.cutV = q('cutV');
     let ct = 0;
     const applyCut = () => { this.cutV.textContent = this.cutR.value; clearTimeout(ct); ct = setTimeout(() => this.setCut(this.cutOn.checked ? +this.cutR.value : null), 250); };
