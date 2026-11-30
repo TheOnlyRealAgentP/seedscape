@@ -507,4 +507,8 @@ app.start().catch(e => console.error(e));
 // offline support / installable app (skipped on localhost so development always sees fresh files)
 if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // a new version took over: reload once so the page and its workers all run the same code
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
 }
