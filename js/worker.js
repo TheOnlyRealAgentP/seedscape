@@ -409,8 +409,9 @@ const rgCtx = {
 };
 async function jobWgInit(j) { RG = RG || await import('./realgen.js'); return RG.wgInit(rgCtx, j); }
 async function jobChunk(j) { RG = RG || await import('./realgen.js'); return RG.chunk(rgCtx, j); }
+async function jobLayout(j) { RG = RG || await import('./realgen.js'); return RG.layout(rgCtx, j); }
 
-const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk };
+const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk, layout: jobLayout };
 
 self.onmessage = async (e) => {
   const { id, type, job, module } = e.data;

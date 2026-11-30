@@ -1,11 +1,12 @@
 // In-game style 3D: real Minecraft terrain (generated in workers from Mojang's data),
 // streamed chunk by chunk around a free-flying camera, with the game's own block textures.
 import * as THREE from 'three';
-import { loadGameData, worldgenPayload, biomeTints, blockTexture } from './mojang.js';
+import { loadGameData, worldgenPayload, biomeTints, buildAtlas, structurePayload } from './mojang.js';
 import { STRUCTURES, WORLD_POINTS } from './data.js';
 import { drawIcon } from './map2d.js';
 import { PERF } from './perf.js';
 
+const JIGSAW = new Set(['village', 'outpost', 'ancient_city', 'trail_ruins', 'trial_chambers', 'bastion']);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 
 export class Game3D {
@@ -21,7 +22,8 @@ export class Game3D {
     this.camera.rotation.order = 'YXZ';
     this.world = new THREE.Group(); this.scene.add(this.world);
     this.markerGroup = new THREE.Group(); this.scene.add(this.markerGroup);
-    this.chunks = new Map(); this.inflight = new Set(); this.mats = new Map(); this.texCache = new Map();
+    this.chunks = new Map(); this.inflight = new Map(); this.layouts = new Map(); this.chunkRev = new Map();
+    this.cutY = null;
     this.yaw = 0; this.pitch = -0.35; this.keys = new Set(); this.speed = 20;
     this.renderDist = PERF.touch ? (PERF.low ? 5 : 7) : 10;
     this.active = false; this.ready = false; this.epoch = 0;
@@ -51,8 +53,12 @@ export class Game3D {
         this.data = await loadGameData((s) => this.status(s));
         const payload = worldgenPayload(this.data);
         this.tints = await biomeTints(this.data, payload);
+        this.status('Preparing block textures…');
+        const atlas = await buildAtlas(this.data);
+        this._makeMaterials(atlas.canvas);
+        const structures = structurePayload(this.data);
         this.status('Starting world generator…');
-        await Promise.all(this.app.engine.workers.map(() => this.app.engine.run('wgInit', { payload, tints: this.tints }, { priority: -1000 })));
+        await this.app.engine.broadcast('wgInit', { payload, tints: this.tints, models: atlas.models, structures }, { priority: -1000 });
         this.version = this.data.version; this.ready = true; this.status('');
         return true;
       } catch (e) {
@@ -63,38 +69,20 @@ export class Game3D {
     return this._initP;
   }
 
-  material(key) {
-    let m = this.mats.get(key);
-    if (m) return m;
-    const water = key === 'water_still', lava = key === 'lava_still';
-    m = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: water, opacity: water ? 0.72 : 1, depthWrite: !water, side: water ? THREE.DoubleSide : THREE.FrontSide });
-    this.mats.set(key, m);
-    this._texture(key).then(t => { m.map = t; m.needsUpdate = true; });
-    if (lava) m.color = new THREE.Color(1.3, 1.3, 1.3);
-    return m;
-  }
-  async _texture(key) {
-    const bytes = blockTexture(this.data, key);
-    const cv = document.createElement('canvas');
-    if (bytes) {
-      try {
-        const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-        const s = bmp.width; cv.width = cv.height = s; // animated strips: first frame
-        cv.getContext('2d').drawImage(bmp, 0, 0, s, s, 0, 0, s, s);
-      } catch { bytes && (cv.width = 0); }
-    }
-    if (!bytes || !cv.width) { // unknown block: neutral speckle
-      cv.width = cv.height = 16; const c = cv.getContext('2d');
-      for (let i = 0; i < 256; i++) { const v = 110 + ((i * 2654435761) >>> 24) % 40; c.fillStyle = `rgb(${v},${v},${v})`; c.fillRect(i % 16, i >> 4, 1, 1); }
-    }
-    const t = new THREE.CanvasTexture(cv);
+  _makeMaterials(canvas) {
+    const t = new THREE.CanvasTexture(canvas);
     t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestMipmapLinearFilter; t.colorSpace = THREE.SRGBColorSpace;
-    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = PERF.touch ? 2 : 8;
-    return t;
+    t.flipY = false; t.anisotropy = PERF.touch ? 2 : 8; t.generateMipmaps = true;
+    this.atlas = t;
+    this.mats = [
+      new THREE.MeshBasicMaterial({ map: t, vertexColors: true }),
+      new THREE.MeshBasicMaterial({ map: t, vertexColors: true, alphaTest: 0.5 }),
+      new THREE.MeshBasicMaterial({ map: t, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+    ];
   }
 
   // ---------- world lifecycle ----------
-  async enter(cx, cz) {
+  async enter(cx, cz, opts = {}) {
     const ok = await this.init();
     if (!ok) return false;
     const key = this.app.worldKey + '|' + this.version;
@@ -106,23 +94,25 @@ export class Game3D {
     this.fogColor = new THREE.Color(s.dim === 0 ? 0xc0d8ff : sky);
     this.scene.fog = new THREE.Fog(this.fogColor, this.renderDist * 16 * 0.55, this.renderDist * 16 * 0.98);
     this.camera.far = this.renderDist * 16 * 1.2; this.camera.updateProjectionMatrix();
-    this.teleport(cx, cz);
+    if (this.dim !== this._cutDim) { this._cutDim = this.dim; this._syncCutUI(); }
+    this.teleport(cx, cz, opts);
     this._markersAt = null;
     return true;
   }
   clear() {
     this.epoch++;
     for (const c of this.chunks.values()) this._dispose(c.group);
-    this.chunks.clear(); this.inflight.clear();
+    this.chunks.clear(); this.inflight.clear(); this.layouts.clear(); this.chunkRev.clear();
     for (const o of [...this.markerGroup.children]) { this.markerGroup.remove(o); o.material?.dispose(); o.geometry?.dispose(); }
     this.markers = [];
   }
   _dispose(g) { this.world.remove(g); g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
 
-  teleport(x, z) {
+  teleport(x, z, opts = {}) {
     this.camera.position.set(x, 140, z);
     this._pendingDrop = true; // drop to a nice height once the centre chunk arrives
-    this.pitch = -0.45; this.yaw = this.yaw || 0;
+    this._dropHeight = opts.birds ? 70 : 35;
+    this.pitch = opts.birds ? -1.05 : -0.45; this.yaw = this.yaw || 0;
     this._applyLook();
     this._markersAt = null;
   }
@@ -141,56 +131,114 @@ export class Game3D {
     const ccx = Math.floor(p.x / 16), ccz = Math.floor(p.z / 16);
     // unload far chunks
     for (const [k, c] of this.chunks) if (Math.hypot(c.cx - ccx, c.cz - ccz) > R + 2) { this._dispose(c.group); this.chunks.delete(k); }
-    // request missing chunks, nearest first, favouring the view direction
+    // request missing or out-of-date chunks, nearest first, favouring the view direction
     const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
     const want = [];
+    let missing = 0;
     for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
       const d = Math.hypot(dx, dz); if (d > R) continue;
       const cx = ccx + dx, cz = ccz + dz, k = `${cx},${cz}`;
-      if (this.chunks.has(k) || this.inflight.has(k)) continue;
+      const c = this.chunks.get(k), rev = this.chunkRev.get(k) || 0;
+      if (!c) missing++;
+      if (c && c.cut === this.cutY && c.rev >= rev) continue;
+      const f = this.inflight.get(k);
+      if (f && f.cut === this.cutY && f.rev >= rev) continue;
+      if (!c && this._nearPendingLayout(cx, cz)) continue; // wait for the building plan instead of generating twice
       const dot = d > 0 ? (dx * fwd.x + dz * fwd.z) / (d * Math.hypot(fwd.x, fwd.z) || 1) : 1;
-      want.push({ cx, cz, k, score: d - dot * 2.5 });
+      want.push({ cx, cz, k, rev, score: d - dot * 2.5 + (c ? 3 : 0) });
     }
     want.sort((a, b) => a.score - b.score);
     const limit = this.app.engine.size * 2;
     const ep = this.epoch, base = this.app.genParams();
     for (const w of want) {
       if (this.inflight.size >= limit) break;
-      this.inflight.add(w.k);
-      this.app.engine.run('chunk', { ...base, cx: w.cx, cz: w.cz, netherCut: 100 }, {
+      const job = { ...base, cx: w.cx, cz: w.cz, cutY: this.cutY, rev: w.rev, pieces: this._piecesFor(w.cx, w.cz) };
+      this.inflight.set(w.k, { cut: this.cutY, rev: w.rev });
+      this.app.engine.run('chunk', job, {
         priority: -200 + w.score,
         alive: () => ep === this.epoch && Math.hypot(w.cx - Math.floor(this.camera.position.x / 16), w.cz - Math.floor(this.camera.position.z / 16)) <= R + 1,
       }).then(r => { this.inflight.delete(w.k); if (ep === this.epoch) this._addChunk(r); })
         .catch(e => { this.inflight.delete(w.k); if (!e.cancelled) console.warn('chunk', e); });
     }
-    const loaded = this.chunks.size, total = Math.round(Math.PI * R * R);
-    this.loadEl.textContent = loaded < total * 0.9 ? `Loading terrain ${Math.round(100 * loaded / total)}%` : '';
+    const total = Math.round(Math.PI * R * R);
+    this.loadEl.textContent = missing > total * 0.1 ? `Loading terrain ${Math.round(100 * (1 - missing / total))}%` : '';
     this._updateMarkers();
   }
 
   _addChunk(r) {
     const g = new THREE.Group(); g.position.set(r.cx * 16, 0, r.cz * 16);
-    for (const [key, m] of Object.entries(r.meshes)) {
+    r.meshes.forEach((m, layer) => {
+      if (!m) return;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.p), 3));
       geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(m.uv), 2));
       geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(m.c), 3));
-      geo.setIndex(new THREE.BufferAttribute(new Uint32Array(m.i), 1));
+      geo.setIndex(new THREE.BufferAttribute(m.i32 ? new Uint32Array(m.i) : new Uint16Array(m.i), 1));
       geo.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geo, this.material(key));
-      if (key === 'water_still') mesh.renderOrder = 1;
+      const mesh = new THREE.Mesh(geo, this.mats[layer]);
+      if (layer === 2) mesh.renderOrder = 1;
       g.add(mesh);
-    }
+    });
     const heights = new Int16Array(r.heights);
     const k = `${r.cx},${r.cz}`;
-    const old = this.chunks.get(k); if (old) this._dispose(old.group);
-    this.chunks.set(k, { group: g, heights, cx: r.cx, cz: r.cz });
+    const old = this.chunks.get(k);
+    if (old && (old.rev > r.rev || (old.cut === this.cutY && r.cut !== this.cutY))) { this._dispose(g); return; } // a newer version is already shown
+    if (old) this._dispose(old.group);
+    this.chunks.set(k, { group: g, heights, cx: r.cx, cz: r.cz, cut: r.cut, rev: r.rev });
     this.world.add(g);
     if (this._pendingDrop) {
       const p = this.camera.position, h = this.surfaceAt(p.x, p.z);
-      if (h != null) { p.y = Math.max(h, this.dim === 0 ? 63 : h) + 35; this._pendingDrop = false; }
+      if (h != null) { p.y = Math.max(h, this.dim === 0 ? 63 : h) + (this._dropHeight || 35); this._pendingDrop = false; }
     }
     for (const m of this.markers || []) if (!m.grounded) this._groundMarker(m);
+  }
+
+  // ---------- structure buildings (jigsaw layouts built in the workers) ----------
+  _requestLayouts(items) {
+    const p = this.camera.position, reach = this.renderDist * 16 + 160, ep = this.epoch;
+    for (const it of items) {
+      if (!JIGSAW.has(it.def.key)) continue;
+      const k = `${it.def.key}|${it.x}|${it.z}`;
+      if (this.layouts.has(k) || Math.hypot(it.x - p.x, it.z - p.z) > reach) continue;
+      const entry = { key: it.def.key, x: it.x, z: it.z, pending: true, pieces: [] };
+      this.layouts.set(k, entry);
+      this.app.engine.run('layout', { ...this.app.genParams(), key: it.def.key, x: it.x - 8, z: it.z - 8 }, { priority: -900 })
+        .then(res => {
+          if (ep !== this.epoch) return;
+          entry.pending = false;
+          entry.pieces = (res.pieces || []).map(pc => ({ ...pc, adapt: res.adapt }));
+          if (!entry.pieces.length) return;
+          let bb = null;
+          for (const pc of entry.pieces) { const q = pc.bb; bb = bb ? [Math.min(bb[0], q[0]), Math.min(bb[1], q[2]), Math.max(bb[2], q[3]), Math.max(bb[3], q[5])] : [q[0], q[2], q[3], q[5]]; }
+          entry.bb = [bb[0] - 3, bb[1] - 3, bb[2] + 3, bb[3] + 3];
+          // chunks already generated under this structure need rebuilding
+          for (let cx = Math.floor((entry.bb[0] - 1) / 16); cx <= Math.floor((entry.bb[2] + 1) / 16); cx++)
+            for (let cz = Math.floor((entry.bb[1] - 1) / 16); cz <= Math.floor((entry.bb[3] + 1) / 16); cz++) {
+              const ck = `${cx},${cz}`;
+              this.chunkRev.set(ck, (this.chunkRev.get(ck) || 0) + 1);
+            }
+          this._lastStream = 0;
+        })
+        .catch(e => { entry.pending = false; console.warn('layout', e); });
+    }
+  }
+  _nearPendingLayout(cx, cz) {
+    const x = cx * 16 + 8, z = cz * 16 + 8;
+    for (const L of this.layouts.values()) if (L.pending && Math.abs(L.x - x) < 136 && Math.abs(L.z - z) < 136) return true;
+    return false;
+  }
+  _piecesFor(cx, cz) {
+    const x0 = cx * 16 - 1, x1 = cx * 16 + 16, z0 = cz * 16 - 1, z1 = cz * 16 + 16, out = [];
+    for (const L of this.layouts.values()) {
+      if (!L.bb || L.bb[0] > x1 || L.bb[2] < x0 || L.bb[1] > z1 || L.bb[3] < z0) continue;
+      for (const pc of L.pieces) if (pc.bb[0] - 3 <= x1 && pc.bb[3] + 3 >= x0 && pc.bb[2] - 3 <= z1 && pc.bb[5] + 3 >= z0) out.push(pc);
+    }
+    return out;
+  }
+
+  setCut(y) {
+    this.cutY = y;
+    this._lastStream = 0;
   }
 
   // ---------- structures as beacons ----------
@@ -212,6 +260,7 @@ export class Game3D {
           if (s.dim === 0 && wp.strongholds && s.points.stronghold) for (const q of wp.strongholds) items.push({ def: WORLD_POINTS[1], x: q[0], z: q[1] });
         }
         this._setMarkers(items);
+        this._requestLayouts(items);
       });
   }
   _setMarkers(items) {
@@ -304,6 +353,7 @@ export class Game3D {
       if (!this.active || e.target.closest?.('input, select, textarea')) return;
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) { this.keys.add(e.code); e.preventDefault(); }
       if (e.code === 'KeyF') this.flyToTarget();
+      if (e.code === 'KeyM') this.app.exitGameToMap();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
@@ -341,6 +391,15 @@ export class Game3D {
     this.yaw = Math.atan2(-dx, -dz); this.pitch = -0.5; this._applyLook();
   }
 
+  _syncCutUI() {
+    if (!this.cutR) return;
+    const [lo, hi] = this.dim === -1 ? [0, 127] : this.dim === 1 ? [0, 255] : [-64, 319];
+    this.cutR.min = lo; this.cutR.max = hi;
+    if (+this.cutR.value < lo || +this.cutR.value > hi || !this._cutTouched) this.cutR.value = this.dim === 0 ? 40 : 60;
+    this.cutV.textContent = this.cutR.value;
+    if (this.cutY != null) this.setCut(this.cutOn.checked ? Math.min(hi, Math.max(lo, +this.cutR.value)) : null);
+  }
+
   // ---------- HUD ----------
   status(t) { if (this.loadEl) this.loadEl.textContent = t; }
   _ui() {
@@ -350,7 +409,7 @@ export class Game3D {
       <div class="g3d-target" data-r="target"></div>
       <div class="g3d-load" data-r="load"></div>
       <div class="g3d-pos" data-r="pos"></div>
-      <div class="g3d-hint" data-r="hint">${PERF.touch ? 'Left thumb: move · right thumb: look · ▲▼ fly up/down' : 'Click to look around · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Space</kbd>/<kbd>Shift</kbd> up/down · <kbd>Ctrl</kbd> faster · scroll = speed · <kbd>F</kbd> fly to the structure in your sights · <kbd>Esc</kbd> release'}</div>
+      <div class="g3d-hint" data-r="hint">${PERF.touch ? 'Left thumb: move · right thumb: look · ▲▼ fly up/down' : 'Click to look around · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Space</kbd>/<kbd>Shift</kbd> up/down · <kbd>Ctrl</kbd> faster · scroll = speed · <kbd>F</kbd> fly to the structure in your sights · <kbd>M</kbd> map · <kbd>Esc</kbd> release'}</div>
       <div class="g3d-btns">
         <button data-r="up" aria-label="Fly up">▲</button><button data-r="down" aria-label="Fly down">▼</button>
       </div>
@@ -360,6 +419,8 @@ export class Game3D {
         <button class="btn" data-r="birds">Bird's-eye</button>
         <button class="btn" data-r="center">Map centre</button>
         <button class="btn" data-r="go" title="Fly to the structure in your sights (F)">Go to target</button>
+        <label class="g3d-cut"><span><input type="checkbox" data-r="cutOn"> Cut away above Y <b data-r="cutV"></b></span><input type="range" data-r="cut" step="1"></label>
+        <button class="btn" data-r="map" title="Back to the map at this spot (M)">Map</button>
       </div>`;
     this.el.appendChild(hud);
     const q = (r) => hud.querySelector(`[data-r="${r}"]`);
@@ -371,6 +432,16 @@ export class Game3D {
     q('birds').onclick = () => { this.camera.position.y = Math.max(this.camera.position.y, this.dim === 0 ? 230 : 150); this.pitch = -1.1; this._applyLook(); };
     q('center').onclick = () => this.teleport(this.app.map.cx, this.app.map.cz);
     q('go').onclick = () => this.flyToTarget();
+    q('map').onclick = () => this.app.exitGameToMap();
+    this.cutOn = q('cutOn'); this.cutR = q('cut'); this.cutV = q('cutV');
+    let ct = 0;
+    const applyCut = () => { this.cutV.textContent = this.cutR.value; clearTimeout(ct); ct = setTimeout(() => this.setCut(this.cutOn.checked ? +this.cutR.value : null), 250); };
+    this.cutR.oninput = () => { if (!this.cutOn.checked) { this.cutOn.checked = true; } applyCut(); };
+    this.cutOn.onchange = () => {
+      if (this.cutOn.checked && !this._cutTouched) { const h = this.surfaceAt(this.camera.position.x, this.camera.position.z); if (h != null) this.cutR.value = Math.round(h - 12); }
+      this._cutTouched = true; applyCut();
+    };
+    this._syncCutUI();
     const hold = (b, prop) => { b.addEventListener('pointerdown', (e) => { this[prop] = true; e.preventDefault(); }); for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { this[prop] = false; }); };
     hold(q('up'), 'btnUp'); hold(q('down'), 'btnDown');
   }

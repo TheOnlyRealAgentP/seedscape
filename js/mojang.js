@@ -4,7 +4,9 @@
 import { cacheGet, cacheSet } from './voxel.js';
 
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
-const CACHE_VER = 'mcdata-v3';
+const CACHE_VER = 'mcdata-v4';
+// jigsaw structures we can build from the game's templates
+const STRUCT_DIRS = 'village|pillager_outpost|bastion|ancient_city|trail_ruins|trial_chambers';
 
 async function range(url, a, b) {
   const r = await fetch(url, { headers: { Range: `bytes=${a}-${b}` } });
@@ -57,7 +59,10 @@ export async function loadGameData(onProgress = () => {}) {
     const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
     const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
     const name = dec.decode(cd.subarray(p + 46, p + 46 + nl));
-    if (/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition)\/.+\.json$/.test(name) ||
+    if (/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition|template_pool|structure|structure_set|processor_list)\/.+\.json$/.test(name) ||
+        /^data\/minecraft\/tags\/(block|worldgen\/biome)\/.+\.json$/.test(name) ||
+        new RegExp('^data/minecraft/structure/(' + STRUCT_DIRS + ')/.+[.]nbt$').test(name) ||
+        /^assets\/minecraft\/(blockstates|models\/block)\/[^/]+\.json$/.test(name) ||
         /^assets\/minecraft\/textures\/block\/[^/]+\.png$/.test(name) ||
         /^assets\/minecraft\/textures\/colormap\/(grass|foliage)\.png$/.test(name)) want.push({ name, method, csize, off, nl });
     p += 46 + nl + xl + cl;
@@ -68,21 +73,26 @@ export async function loadGameData(onProgress = () => {}) {
   for (const w of want) {
     const a = w.off, b = w.off + 30 + w.nl + 256 + w.csize;
     const last = spans[spans.length - 1];
-    if (last && a - last.b < 200000) { last.b = Math.max(last.b, b); last.items.push(w); } else spans.push({ a, b, items: [w] });
+    if (last && a - last.b < 16000) { last.b = Math.max(last.b, b); last.items.push(w); } else spans.push({ a, b, items: [w] });
   }
   const total = spans.reduce((s, x) => s + (x.b - x.a), 0);
+  let got = 0;
   onProgress(`Downloading ${(total / 1e6).toFixed(1)} MB of game data…`);
   const files = {};
-  for (const sp of spans) {
+  const fetchSpan = async (sp) => {
     const buf = await range(url, sp.a, Math.min(size - 1, sp.b));
+    got += sp.b - sp.a;
+    onProgress(`Downloading game data… ${Math.round(100 * got / total)}%`);
     const v = new DataView(buf.buffer, buf.byteOffset);
-    for (const w of sp.items) {
+    await Promise.all(sp.items.map(async (w) => {
       const lo = w.off - sp.a;
       const ln = v.getUint16(lo + 26, true), lx = v.getUint16(lo + 28, true), st = lo + 30 + ln + lx;
       const raw = buf.subarray(st, st + w.csize);
       files[w.name] = w.method === 8 ? await inflate(raw) : raw.slice();
-    }
-  }
+    }));
+  };
+  const queue = spans.slice();
+  await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await fetchSpan(queue.shift()); }));
   const result = { version: rel.id, files };
   cacheSet(CACHE_VER + ':' + rel.id, result).catch(() => {});
   cacheSet(CACHE_VER + ':last', result).catch(() => {});
@@ -134,10 +144,60 @@ export async function biomeTints(data, payload) {
     if (e.grass_color_modifier === 'dark_forest') g = (((g & 0xfefefe) + 0x28340a) >> 1);
     if (e.grass_color_modifier === 'swamp') g = 0x6a7039;
     const f = hex(e.foliage_color) ?? sample(foliage, b.temperature ?? 0.5, b.downfall ?? 0.5);
-    tints[id] = { grass: g, foliage: f, water: hex(e.water_color) ?? 0x3f76e4, sky: hex(b.sky) ?? 0x78a7ff, cold: (b.temperature ?? 0.5) < 0.15 };
+    tints[id] = { grass: g, foliage: f, water: hex(e.water_color) ?? 0x3f76e4, sky: hex(b.sky) ?? 0x78a7ff, cold: (b.temperature ?? 0.5) < 0.15, temp: b.temperature ?? 0.5 };
   }
   return tints;
 }
 
 /** Block texture PNG bytes by short name ("stone", "grass_block_top", …). */
 export function blockTexture(data, name) { return data.files['assets/minecraft/textures/block/' + name + '.png'] || null; }
+
+/** Structure data for the jigsaw assembler: pools, structures, processors, tags, template bytes. */
+export function structurePayload(data) {
+  const dec = new TextDecoder(), out = { pools: {}, structures: {}, sets: {}, processors: {}, tags: { block: {}, biome: {} }, nbt: {} };
+  for (const [path, bytes] of Object.entries(data.files)) {
+    let m;
+    if (path.endsWith('.nbt')) { out.nbt[path] = bytes; continue; }
+    if ((m = path.match(/^data\/minecraft\/worldgen\/(template_pool|structure|structure_set|processor_list)\/(.+)\.json$/))) {
+      const json = JSON.parse(dec.decode(bytes)), id = 'minecraft:' + m[2];
+      ({ template_pool: out.pools, structure: out.structures, structure_set: out.sets, processor_list: out.processors })[m[1]][id] = json;
+    } else if ((m = path.match(/^data\/minecraft\/tags\/(block|worldgen\/biome)\/(.+)\.json$/))) {
+      out.tags[m[1] === 'block' ? 'block' : 'biome']['minecraft:' + m[2]] = JSON.parse(dec.decode(bytes));
+    }
+  }
+  return out;
+}
+
+/**
+ * Pack every block texture into one atlas (16 px tiles, power-of-two size so mipmaps stay
+ * inside tiles). Returns { canvas, models: { blockstates, models, tex, alpha, cols, rows } }.
+ * alpha per slot: 0 opaque, 1 cut-out (binary alpha), 2 translucent.
+ */
+export async function buildAtlas(data) {
+  const dec = new TextDecoder(), blockstates = {}, models = {}, pngs = [];
+  for (const [path, bytes] of Object.entries(data.files)) {
+    let m;
+    if ((m = path.match(/^assets\/minecraft\/blockstates\/(.+)\.json$/))) blockstates[m[1]] = JSON.parse(dec.decode(bytes));
+    else if ((m = path.match(/^assets\/minecraft\/models\/(block\/.+)\.json$/))) models[m[1]] = JSON.parse(dec.decode(bytes));
+    else if ((m = path.match(/^assets\/minecraft\/textures\/block\/([^/]+)\.png$/))) pngs.push([m[1], bytes]);
+  }
+  pngs.sort((a, b) => a[0] < b[0] ? -1 : 1);
+  const n = pngs.length + 1, cols = 64, rows = 1 << Math.ceil(Math.log2(Math.ceil(n / cols)));
+  const cv = document.createElement('canvas'); cv.width = cols * 16; cv.height = rows * 16;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  // slot 0: neutral speckle for anything without a texture
+  for (let i = 0; i < 256; i++) { const v = 110 + ((i * 2654435761) >>> 24) % 40; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(i % 16, i >> 4, 1, 1); }
+  const tex = {}, alpha = new Uint8Array(n);
+  const bmps = await Promise.all(pngs.map(([, b]) => createImageBitmap(new Blob([b], { type: 'image/png' })).catch(() => null)));
+  pngs.forEach(([name], k) => {
+    const bmp = bmps[k], slot = k + 1; if (!bmp) return;
+    const x = (slot % cols) * 16, y = ((slot / cols) | 0) * 16, s = bmp.width; // animated strips: first frame
+    g.drawImage(bmp, 0, 0, s, Math.min(s, bmp.height), x, y, 16, 16);
+    const px = g.getImageData(x, y, 16, 16).data;
+    let cutout = 0, partial = 0;
+    for (let i = 3; i < px.length; i += 4) { const a = px[i]; if (a < 250) { if (a < 8) cutout++; else partial++; } }
+    alpha[slot] = partial > 12 ? 2 : (cutout || partial) ? 1 : 0;
+    tex[name] = slot; bmp.close?.();
+  });
+  return { canvas: cv, models: { blockstates, models, tex, alpha: Array.from(alpha), cols, rows } };
+}

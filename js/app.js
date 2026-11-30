@@ -152,7 +152,21 @@ class App {
       seg.append(b);
     }
   }
+  /** Zoomed past the closest map level: fly into the game-style 3D world right there. */
+  enter3DAt(x, z) {
+    this.map.setView(x, z);
+    this.state.style3d = 'game'; this._birds = true;
+    this.setMode('3d');
+  }
+  exitGameToMap() {
+    const p = this.game?.camera.position;
+    if (p) this.map.setView(Math.round(p.x), Math.round(p.z), Math.min(this.map.lv, -2));
+    this.setMode('2d');
+  }
   setMode(mode) {
+    if (mode === '2d' && this.state.mode === '3d' && this.state.style3d === 'game' && this.game?.active) {
+      const p = this.game.camera.position; this.map.setView(Math.round(p.x), Math.round(p.z));
+    }
     this.state.mode = mode;
     document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     $('view2d').classList.toggle('hidden', mode !== '2d'); $('view3d').classList.toggle('hidden', mode !== '3d');
@@ -167,7 +181,8 @@ class App {
       this.view3d?.setActive(false); this.view3d?.renderer.domElement.classList.add('hidden');
       this._ensureGame().then(async (g) => {
         g.renderer.domElement.classList.remove('hidden'); g.setActive(true);
-        const ok = await g.enter(this.map.cx, this.map.cz);
+        const birds = this._birds; this._birds = false;
+        const ok = await g.enter(this.map.cx, this.map.cz, { birds });
         if (!ok && this.state.mode === '3d') { this.flash('Couldn\'t load Minecraft\'s data (offline?). Showing the relief view.'); this.state.style3d = 'relief'; this.setMode('3d'); }
       });
     } else if (relief) {
@@ -468,13 +483,13 @@ class App {
       <p><b>Java:</b> biomes, structures, strongholds, spawn and slime chunks come from <a href="https://github.com/Cubitect/cubiomes" target="_blank" rel="noopener">cubiomes</a>, a faithful re-implementation of Java world generation, compiled to WebAssembly. It covers Beta 1.7 through 1.21.4. Later versions use the newest generator, which still matches as long as Mojang hasn't changed world generation.</p>
       <p><b>Bedrock:</b> from 1.18 on, Bedrock overworld biomes and terrain shape match Java's for the same seed. Structure positions use Bedrock's own placement (a Mersenne Twister per region, with a per-structure salt). This site re-implements that independently. It was checked against reference coordinates: 0 mismatches in 300,000 random placements against an open-source reference, and an exact match on 9 of 9 recorded Bedrock structures. Each structure has a badge:</p>
       <p><span class="badge verified">verified</span> matches in-game or recorded coordinates · <span class="badge agreed">agreed</span> three independent tools agree on placement, but biome checks near edges may differ · <span class="badge inferred">inferred</span> one rule is inferred, not confirmed (how a nether complex picks fortress or bastion, and the End City distance rule).</p>
-      <p><b>3D, Game world:</b> real terrain from Minecraft's own world generation (caves, cliffs, aquifers, surface layers), built from the game's data and textures that your browser downloads straight from Mojang. Nothing from the game is hosted here, and the files are cached on your device after the first visit. Generation runs through <a href="https://github.com/misode/deepslate" target="_blank" rel="noopener">deepslate</a>, with cubiomes biomes. Terrain is from the latest Java release. Trees, ores and structure buildings aren't generated; structures show as beacons. Bedrock 1.18+ terrain uses the same generator. <b>Relief:</b> a quick smooth overview with optional cosmetic detail.</p>
+      <p><b>3D, Game world:</b> real terrain from Minecraft's own world generation (caves, cliffs, aquifers, surface layers), built from the game's data and textures that your browser downloads straight from Mojang. Nothing from the game is hosted here, and the files are cached on your device after the first visit. Generation runs through <a href="https://github.com/misode/deepslate" target="_blank" rel="noopener">deepslate</a>, with cubiomes biomes. Terrain is from the latest Java release. Villages, pillager outposts, bastions, ancient cities, trail ruins and trial chambers are assembled from the game's own building templates, using an independent port of the game's jigsaw rules. Layouts should match Java; on Bedrock they're an approximation. Other structures show as beacons, and trees and ores aren't generated yet. "Cut away above Y" slices the world open to show caves and buried structures. Bedrock 1.18+ terrain uses the same generator. <b>Relief:</b> a quick smooth overview with optional cosmetic detail.</p>
       <h4>Seed finder &amp; sandbox</h4>
       <p>Seeds are tested by brute force on every CPU core. A world can't be run backwards from a sketch, so the sandbox scores random seeds against your drawing and keeps the closest matches. "Both editions" only accepts a seed if its structures land where you asked in Java <i>and</i> in Bedrock.</p>
       <h4>On phones</h4>
       <p>Drag the panel's handle up or down, or tap a tab to open it. Tap a structure or any spot for coordinates, a /tp command and a 3D view. You can add Seedscape to your home screen: it then works offline and opens full-screen. Seed searches pause when you switch apps, to save battery.</p>
       <h4>Controls</h4>
-      <p>Drag to pan, scroll or pinch to zoom, double-click to zoom in (<kbd>Shift</kbd> to zoom out). Arrow keys pan and <kbd>+</kbd> / <kbd>−</kbd> zoom. In 3D, drag to orbit, right-drag to pan, scroll to zoom.</p>
+      <p>Drag to pan, scroll or pinch to zoom, double-click to zoom in (<kbd>Shift</kbd> to zoom out). Arrow keys pan and <kbd>+</kbd> / <kbd>−</kbd> zoom. Keep zooming in past the closest level to fly into the 3D world at that spot. In the game-world 3D view, click to look around and use <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly. <kbd>M</kbd> returns to the map. In the relief view, drag to orbit, right-drag to pan, scroll to zoom.</p>
       <p class="fine">Not affiliated with Mojang or Microsoft. "Minecraft" is a trademark of Mojang Synergies AB.</p></div>`;
   }
 }
