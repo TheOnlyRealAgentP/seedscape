@@ -99,26 +99,40 @@ export async function loadGameData(onProgress = () => {}) {
   return result;
 }
 
-/** Split downloaded data into what the worldgen workers need (plain JSON). */
-export function worldgenPayload(data) {
-  const dec = new TextDecoder(), out = { version: data.version, densityFunctions: {}, noises: {}, noiseSettings: {}, biomes: {}, materialRules: {}, materialConditions: {} };
+/** Biome climate + colour info from the game's biome definitions. */
+export function biomeInfo(data) {
+  const dec = new TextDecoder(), biomes = {};
   for (const [path, bytes] of Object.entries(data.files)) {
-    const m = path.match(/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|biome|material_rule|material_condition)\/(.+)\.json$/);
+    const m = path.match(/^data\/minecraft\/worldgen\/biome\/(.+)\.json$/);
     if (!m) continue;
-    const id = 'minecraft:' + m[2], json = JSON.parse(dec.decode(bytes));
-    if (m[1] === 'density_function') out.densityFunctions[id] = json;
-    else if (m[1] === 'noise') out.noises[id] = json;
-    else if (m[1] === 'noise_settings') {
-      // 26.x renamed preliminary_surface_level -> chunk_surface_level; deepslate reads the old name
-      const r = json.noise_router;
-      if (r && r.chunk_surface_level !== undefined && r.preliminary_surface_level === undefined) r.preliminary_surface_level = r.chunk_surface_level;
-      out.noiseSettings[id] = json;
-    }
-    else if (m[1] === 'material_rule') out.materialRules[id] = json;
-    else if (m[1] === 'material_condition') out.materialConditions[id] = json;
-    else out.biomes[id] = { temperature: json.temperature, downfall: json.downfall, effects: json.effects || {}, sky: json.attributes?.['minecraft:visual/sky_color'] };
+    const json = JSON.parse(dec.decode(bytes));
+    biomes['minecraft:' + m[1]] = { temperature: json.temperature, downfall: json.downfall, effects: json.effects || {}, sky: json.attributes?.['minecraft:visual/sky_color'] };
   }
-  return out;
+  return { biomes };
+}
+
+/**
+ * Everything the Rust engine needs, as one JSON text plus the structure template files:
+ * worldgen (density functions, noises, settings, material rules), structures (pools,
+ * processors, tags), block models, atlas slots and biome tints.
+ */
+export function engineBundle(data, tints, atlasModels) {
+  const dec = new TextDecoder();
+  const cats = { density_function: {}, noise: {}, noise_settings: {}, material_rule: {}, material_condition: {}, template_pool: {}, structure: {}, structure_set: {}, processor_list: {}, tags_biome: {}, tags_block: {} };
+  const files = {};
+  for (const [path, bytes] of Object.entries(data.files)) {
+    if (path.endsWith('.nbt')) { files[path] = bytes; continue; }
+    let m = path.match(/^data\/minecraft\/worldgen\/(density_function|noise|noise_settings|material_rule|material_condition|template_pool|structure|structure_set|processor_list)\/(.+)\.json$/);
+    let cat, id;
+    if (m) { cat = m[1]; id = 'minecraft:' + m[2]; }
+    else if ((m = path.match(/^data\/minecraft\/tags\/worldgen\/biome\/(.+)\.json$/))) { cat = 'tags_biome'; id = 'minecraft:' + m[1]; }
+    else if ((m = path.match(/^data\/minecraft\/tags\/block\/(.+)\.json$/))) { cat = 'tags_block'; id = 'minecraft:' + m[1]; }
+    else continue;
+    cats[cat][id] = JSON.parse(dec.decode(bytes));
+  }
+  const { blockstates, models, tex, alpha, cols, rows } = atlasModels;
+  const bundle = JSON.stringify({ version: data.version, ...cats, blockstates, models, atlas: { tex, alpha, cols, rows }, tints });
+  return { bundle, files };
 }
 
 /** Per-biome grass / foliage / water colours using the game's colormaps and modifiers. */
@@ -151,22 +165,6 @@ export async function biomeTints(data, payload) {
 
 /** Block texture PNG bytes by short name ("stone", "grass_block_top", …). */
 export function blockTexture(data, name) { return data.files['assets/minecraft/textures/block/' + name + '.png'] || null; }
-
-/** Structure data for the jigsaw assembler: pools, structures, processors, tags, template bytes. */
-export function structurePayload(data) {
-  const dec = new TextDecoder(), out = { pools: {}, structures: {}, sets: {}, processors: {}, tags: { block: {}, biome: {} }, nbt: {} };
-  for (const [path, bytes] of Object.entries(data.files)) {
-    let m;
-    if (path.endsWith('.nbt')) { out.nbt[path] = bytes; continue; }
-    if ((m = path.match(/^data\/minecraft\/worldgen\/(template_pool|structure|structure_set|processor_list)\/(.+)\.json$/))) {
-      const json = JSON.parse(dec.decode(bytes)), id = 'minecraft:' + m[2];
-      ({ template_pool: out.pools, structure: out.structures, structure_set: out.sets, processor_list: out.processors })[m[1]][id] = json;
-    } else if ((m = path.match(/^data\/minecraft\/tags\/(block|worldgen\/biome)\/(.+)\.json$/))) {
-      out.tags[m[1] === 'block' ? 'block' : 'biome']['minecraft:' + m[2]] = JSON.parse(dec.decode(bytes));
-    }
-  }
-  return out;
-}
 
 /**
  * Pack every block texture into one atlas (16 px tiles, power-of-two size so mipmaps stay
