@@ -212,6 +212,9 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .g3d-panel label { color: var(--mute); display: flex; flex-direction: column; gap: 3px; }
 .g3d-panel select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 4px 6px; }
 .g3d-panel .btn { padding: 5px 10px; font-size: 12.5px; }
+.g3d-cut span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.g3d-cut b { color: var(--fg, #fff); font-family: var(--mono); min-width: 2.5em; }
+.g3d-cut input[type=range] { width: 150px; }
 .g3d-btns { position: absolute; right: 14px; bottom: 70px; display: none; flex-direction: column; gap: 10px; pointer-events: auto; }
 .g3d-btns button { width: 56px; height: 56px; border-radius: 50%; border: 1px solid rgba(255,255,255,.25); background: rgba(10,15,20,.55); font-size: 20px; touch-action: none; }
 .g3d-joy { position: absolute; width: 100px; height: 100px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); background: rgba(10,15,20,.25); }

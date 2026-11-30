@@ -31,17 +31,23 @@ export class Engine {
   /** Run a job. opts.priority (lower = sooner), opts.alive() returns false if no longer needed. */
   run(type, job, opts = {}) {
     return new Promise((resolve, reject) => {
-      this.queue.push({ type, job, resolve, reject, priority: opts.priority ?? 0, alive: opts.alive, seq: (this.seqC = (this.seqC || 0) + 1) });
+      this.queue.push({ type, job, resolve, reject, priority: opts.priority ?? 0, alive: opts.alive, target: opts.target, seq: (this.seqC = (this.seqC || 0) + 1) });
       this._dirty = true; this._pump();
     });
   }
+  /** Run the same job once on every worker (e.g. to hand them shared data). */
+  broadcast(type, job, opts = {}) { return Promise.all(this.workers.map(w => this.run(type, job, { ...opts, target: w }))); }
   reprioritize(fn) { for (const q of this.queue) { const p = fn(q.job, q.type); if (p != null) q.priority = p; } this._dirty = true; }
   _pump() {
-    while (this.idle.length && this.queue.length) {
-      if (this._dirty) { this.queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq); this._dirty = false; }
-      const q = this.queue.shift();
-      if (q.alive && !q.alive()) { q.reject(Object.assign(new Error('cancelled'), { cancelled: true })); continue; }
-      const w = this.idle.pop(), id = this.nextId++;
+    if (this._dirty) { this.queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq); this._dirty = false; }
+    let qi = 0;
+    while (this.idle.length && qi < this.queue.length) {
+      const q = this.queue[qi];
+      if (q.alive && !q.alive()) { this.queue.splice(qi, 1); q.reject(Object.assign(new Error('cancelled'), { cancelled: true })); continue; }
+      const wi = q.target ? this.idle.indexOf(q.target) : this.idle.length - 1;
+      if (wi < 0) { qi++; continue; }
+      this.queue.splice(qi, 1);
+      const w = this.idle.splice(wi, 1)[0], id = this.nextId++;
       this.pending.set(id, q);
       w.postMessage({ id, type: q.type, job: q.job });
     }

@@ -42,6 +42,13 @@ export class Map2D {
   setView(cx, cz, lv) { this.cx = cx; this.cz = cz; if (lv != null) this.lv = Math.max(MIN_LV, Math.min(MAX_LV, lv)); this.dirty = true; this.app.onViewChange(); }
   zoomAt(sx, sy, dl) {
     const [wx, wz] = this.toWorld(sx, sy);
+    if (dl < 0 && this.lv <= MIN_LV + 1e-6 && this.app.enter3DAt) {
+      // already at the closest level: keep zooming to fly into the 3D world here
+      const now = performance.now();
+      this.over = (now - (this.overT || 0) < 1200 ? (this.over || 0) : 0) - dl; this.overT = now;
+      if (this.over > 0.9) { this.over = 0; this.app.enter3DAt(Math.round(wx), Math.round(wz)); return; }
+      if (!this._overHint) { this._overHint = true; this.app.flash('Keep zooming in to fly into 3D here'); }
+    }
     this.lv = Math.max(MIN_LV, Math.min(MAX_LV, this.lv + dl));
     const b = this.bpp; this.cx = wx - (sx - this.W / 2) * b; this.cz = wz - (sy - this.H / 2) * b;
     this.dirty = true; this.app.onViewChange();
