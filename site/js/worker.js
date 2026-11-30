@@ -179,6 +179,35 @@ function computeShade(j, SIZE, bpp) {
   return out;
 }
 
+/** Nearest patches of a biome around (x, z) within radius r: each patch's closest point. */
+function jobFindBiome(j) {
+  ensure(j);
+  const R = Math.max(16, j.r);
+  let s = 4; while (2 * R / s > 900 && s < 256) s *= 4;
+  if (j.dim === 1 && s > 64) s = 64;
+  const n = Math.ceil(2 * R / s) + 1;
+  const cx = Math.floor((j.x - R) / s), cz = Math.floor((j.z - R) / s);
+  const ys = Math.floor((j.y != null ? j.y : 63) / s);
+  if (ex.ss_biomes(cx, cz, n, n, s, ys) !== 0) return { list: [] };
+  const ids = I32().slice(0, n * n), seen = new Uint8Array(n * n), out = [], q = [];
+  for (let k = 0; k < n * n; k++) {
+    if (seen[k] || ids[k] !== j.id) continue;
+    let best = null; q.length = 0; q.push(k); seen[k] = 1;
+    while (q.length) {
+      const c = q.pop(), i = c % n, z = (c / n) | 0;
+      const wx = (cx + i) * s + (s >> 1), wz = (cz + z) * s + (s >> 1), d = Math.hypot(wx - j.x, wz - j.z);
+      if (!best || d < best[2]) best = [wx, wz, d];
+      for (const [di, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const a = i + di, b = z + dz; if (a < 0 || b < 0 || a >= n || b >= n) continue;
+        const k2 = b * n + a; if (!seen[k2] && ids[k2] === j.id) { seen[k2] = 1; q.push(k2); }
+      }
+    }
+    if (best && best[2] <= R) out.push([best[0], best[1], Math.round(best[2])]);
+  }
+  out.sort((a, b) => a[2] - b[2]);
+  return { list: out.slice(0, 30), scale: s };
+}
+
 function jobStructs(j) {
   ensure(j);
   const rs = ex.ss_struct_info(j.stype);
@@ -428,7 +457,7 @@ async function jobBiomeProbe(j) {
 }
 const rgName = (id) => cstr(ex.ss_biome_name(cur.mc > 0 ? cur.mc : ex.ss_newest(), id)) || String(id);
 
-const handlers = { meta: jobMeta, tile: jobTile, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk, layout: jobLayout, biomeProbe: jobBiomeProbe };
+const handlers = { meta: jobMeta, tile: jobTile, findBiome: jobFindBiome, structs: jobStructs, slime: jobSlime, world: jobWorldPoints, heights: jobHeights, heightsRect: jobHeightsRect, search: jobSearch, wgInit: jobWgInit, chunk: jobChunk, layout: jobLayout, biomeProbe: jobBiomeProbe };
 
 self.onmessage = async (e) => {
   const { id, type, job, module } = e.data;

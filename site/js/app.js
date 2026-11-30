@@ -5,6 +5,8 @@ import { DIMENSIONS, STRUCTURES, WORLD_POINTS, OVERLAYS, DISPLAY_KEYS, prettyBio
 import { initFinder } from './finder.js';
 import { initSandbox } from './sandbox.js';
 import { initMobile } from './mobile.js';
+import { renderBiomes, renderStructures, renderFind, renderPins, renderDisplay, renderGoto, markBiomesInView, addPin, worldPins, runFind } from './panels.js';
+import { applyTheme } from './theme.js';
 import { PERF } from './perf.js';
 
 const $ = (id) => document.getElementById(id);
@@ -40,12 +42,13 @@ class App {
   constructor() {
     this.engine = new Engine();
     this.state = {
-      seed: '0', edition: 'java', mc: 0, dim: 0, large: 0, y: 63, shade: false, borders: true, labels: true, terrain3d: true, mode: '2d', style3d: 'game',
+      seed: '0', edition: 'java', mc: 0, dim: 0, large: 0, y: 63, shade: false, borders: true, labels: true, terrain3d: true, shotLabel: true, dimOthers: true, showStructs: true, mode: '2d', style3d: 'game',
       overlays: { slime: false, grid: false }, structs: {}, points: { spawn: true, stronghold: true, gateway_ring: true },
     };
     for (const s of STRUCTURES) this.state.structs[s.key] = !s.off;
     try { const d = JSON.parse(localStorage.getItem('seedscape-display') || '{}'); for (const k of DISPLAY_KEYS) if (typeof d[k] === 'boolean') this.state[k] = d[k]; } catch { /* private mode */ }
     this.ready = false; this.pin = null; this.selected = null;
+    this.find = { mode: 'biome', biome: null, struct: null, x: 0, z: 0, r: 1024, area: true, results: null };
     this.dimDef = DIMENSIONS[0];
   }
 
@@ -63,6 +66,7 @@ class App {
     this.mcNewest = this.meta.newest;
     this.state.mc = this.mcNewest;
 
+    applyTheme();
     this.map = new Map2D($('mapCanvas'), this);
     this._readHash();
     this._bindTopbar();
@@ -98,7 +102,7 @@ class App {
     this.dimDef = DIMENSIONS.find(d => d.id === s.dim);
     $('seedInput').value = s.seedText ?? s.seed;
     this._renderVersionSel(); this._renderDimSeg(); this._renderEdition();
-    this.map.highlight = null; this.selected = null; this.hidePopup();
+    this.map.highlight.clear(); this.selected = null; this.hidePopup(); this.find.results = null; this.find.active = false;
     this.map.invalidate();
     this.renderLegend();
     this._updateBanner();
@@ -128,13 +132,70 @@ class App {
     $('style3dSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; this.state.style3d = b.dataset.s; this.setMode('3d'); });
     $('gotoBar').addEventListener('submit', (e) => { e.preventDefault(); this.gotoCoords($('gotoInput').value); });
     $('shareBtn').onclick = async () => { this._syncHash(true); try { await navigator.clipboard.writeText(location.href); this.flash('Link copied'); } catch { this.flash('Copy the address bar to share'); } };
-    document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-      document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('on', p.dataset.panel === b.dataset.tab));
-      this.map.invalidate();
-    });
+    document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => this.openPanel(this.panel === b.dataset.tab && !matchMedia('(max-width: 860px)').matches ? null : b.dataset.tab));
+    $('panelClose').onclick = () => this.openPanel(null);
     const tb = document.querySelector('.topbar');
     new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', tb.offsetHeight + 'px')).observe(tb);
+  }
+  /** Open a side panel by name (null closes it). */
+  openPanel(name) {
+    this.panel = name;
+    document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === name));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('on', p.dataset.panel === name));
+    $('sidebar').classList.toggle('open', !!name);
+    const b = document.querySelector(`.tabs button[data-tab="${name}"]`);
+    $('panelTitle').textContent = b ? b.title : '';
+    if (name === 'goto') renderGoto(this);
+    if (name === 'biomes') markBiomesInView(this);
+    if (name && this.sheet && this.sheet.state === 'peek') this.sheet.set('half');
+    this.map.invalidate();
+  }
+  openFind(opts = {}) {
+    Object.assign(this.find, { x: Math.round(this.map.cx), z: Math.round(this.map.cz) }, opts);
+    this.find.results = null;
+    renderFind(this); this.openPanel('find');
+    if (opts.run) runFind(this);
+  }
+  saveDisplay() {
+    try { localStorage.setItem('seedscape-display', JSON.stringify(Object.fromEntries(DISPLAY_KEYS.map(k => [k, this.state[k]])))); } catch { /* ignore */ }
+  }
+  async shareLink(x, z) {
+    this._syncHash(true);
+    const h = new URLSearchParams(location.hash.slice(1)); h.set('x', x); h.set('z', z); h.set('zoom', '0.00');
+    const url = location.href.split('#')[0] + '#' + h.toString();
+    try { await navigator.clipboard.writeText(url); this.flash('Link copied'); } catch { this.flash(url); }
+  }
+  /** Map extras drawn above everything: saved pins, the Find search area and its results. */
+  drawMapExtras(ctx, m) {
+    const f = this.find;
+    if (f.active && f.area && this.panel === 'find') {
+      const [sx, sy] = m.toScreen(f.x, f.z), r = f.r / m.bpp;
+      ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.setLineDash([6, 5]); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.fill(); ctx.restore();
+    }
+    if (f.results && this.panel === 'find') {
+      ctx.font = '16px "Seedscape Pixel", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      f.results.forEach((r, i) => {
+        const [sx, sy] = m.toScreen(r.x, r.z);
+        if (sx < -20 || sy < -20 || sx > m.W + 20 || sy > m.H + 20) return;
+        ctx.fillStyle = '#1b1b1b'; ctx.fillRect(sx - 10, sy - 10, 20, 20);
+        ctx.fillStyle = '#ffd84a'; ctx.fillRect(sx - 8, sy - 8, 16, 16);
+        ctx.fillStyle = '#1b1b1b'; ctx.fillText(String(i + 1), sx, sy + 1);
+      });
+    }
+    for (const p of worldPins(this)) {
+      const [sx, sy] = m.toScreen(p.x + 0.5, p.z + 0.5);
+      if (sx < -30 || sy < -40 || sx > m.W + 30 || sy > m.H + 10) continue;
+      ctx.fillStyle = '#4f3018'; ctx.fillRect(sx - 1, sy - 22, 3, 22);
+      ctx.fillStyle = '#1b1b1b'; ctx.fillRect(sx + 1, sy - 23, 14, 10);
+      ctx.fillStyle = '#d23b2f'; ctx.fillRect(sx + 2, sy - 22, 12, 8);
+      ctx.fillStyle = '#8c1f18'; ctx.fillRect(sx + 2, sy - 16, 12, 2);
+      if (m.bpp <= 8) {
+        ctx.font = '16px "Seedscape Pixel", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.strokeText(p.name, sx + 18, sy - 18); ctx.fillStyle = '#fff'; ctx.fillText(p.name, sx + 18, sy - 18);
+      }
+    }
   }
   _renderEdition() { document.querySelectorAll('#editionSeg button').forEach(b => b.classList.toggle('on', b.dataset.ed === this.state.edition)); }
   _renderVersionSel() {
@@ -311,11 +372,14 @@ class App {
     }
     x.drawImage(m.ov, 0, 0);
     x.setTransform(m.dpr, 0, 0, m.dpr, 0, 0);
-    const s = this.state, label = `Seed ${s.seedText ?? s.seed} · X ${Math.round(m.cx)} · Z ${Math.round(m.cz)}`;
-    x.font = '600 13px system-ui, sans-serif'; x.textBaseline = 'bottom';
+    const s = this.state;
+    if (s.shotLabel) {
+    const label = `Seed ${s.seedText ?? s.seed} · X ${Math.round(m.cx)} · Z ${Math.round(m.cz)}`;
+    x.font = '16px "Seedscape Pixel", monospace'; x.textBaseline = 'bottom';
     const tw = x.measureText(label).width;
     x.fillStyle = 'rgba(10,15,20,.75)'; x.fillRect(8, m.H - 30, tw + 16, 22);
     x.fillStyle = '#fff'; x.fillText(label, 16, m.H - 12);
+    }
     c.toBlob(b => {
       if (!b) return;
       const a = document.createElement('a'); a.href = URL.createObjectURL(b);
@@ -447,23 +511,26 @@ class App {
       pop.innerHTML = '';
       const ic = el('canvas', { width: 44, height: 44, style: 'width:22px;height:22px' });
       if (m) { const c = ic.getContext('2d'); c.scale(2, 2); drawIcon(c, m.def, 11, 11, 18); }
+      const gy = this.overhead3D ? this.game?.surfaceAt(x, z) : null;
+      const xyz = gy != null ? `X ${x} · Y ${gy + 1} · Z ${z}` : `X ${x} · Z ${z}`;
       pop.append(
-        el('button', { class: 'close', onclick: () => this.hidePopup(), 'aria-label': 'Close' }, '×'),
-        el('h4', {}, m ? ic : el('span', { class: 'sw', style: `background:rgb(${this.biomeColor(p.biome).join(',')})` }), title),
+        el('div', { class: 'pc-top' },
+          el('h4', {}, m ? ic : el('span', { class: 'sw', style: `background:rgb(${this.biomeColor(p.biome).join(',')})` }), title),
+          el('div', { class: 'pc-btns' },
+            el('button', { class: 'icon', title: 'Copy coordinates', 'aria-label': 'Copy coordinates', onclick: () => this.copy(gy != null ? `${x} ${gy + 1} ${z}` : `${x} ${z}`) }, '⧉'),
+            el('button', { class: 'icon', title: 'Pin this spot', 'aria-label': 'Pin this spot', onclick: () => addPin(this, x, z, title) }, '⚑'),
+            el('button', { class: 'icon', title: 'Close', 'aria-label': 'Close', onclick: () => this.hidePopup() }, '×'))),
+        el('div', { class: 'pc-xyz' }, xyz),
         el('div', { class: 'kv' }, rows.flatMap(([k, v]) => [el('span', {}, k), el('b', {}, v)])),
-        conf ? el('p', { class: 'fine' }, el('span', { class: 'badge ' + conf }, conf), ' ', CONFIDENCE_TEXT[conf]) : null,
+        conf ? el('p', { class: 'fine' }, el('span', { class: 'badge ' + conf }, conf), ' ', CONFIDENCE_TEXT[conf]) : '',
         el('div', { class: 'acts' },
           el('button', { class: 'btn', onclick: () => this.copy(tp) }, 'Copy /tp'),
-          el('button', { class: 'btn', onclick: () => this.copy(`${x} ${z}`) }, 'Copy X Z'),
           el('button', { class: 'btn', onclick: () => { this.map.setView(x, z, Math.min(this.map.lv, 0)); } }, 'Zoom here'),
           el('button', { class: 'btn', onclick: () => { this.map.setView(x, z); this.setMode('3d'); } }, 'View in 3D')),
       );
       pop.classList.remove('hidden');
     }
-    const [sx, sy] = this.map.toScreen(x + (p.marker ? 8 : 0), z + (p.marker ? 8 : 0));
-    const w = pop.offsetWidth, h = pop.offsetHeight;
-    pop.style.left = Math.max(8, Math.min(this.map.W - w - 8, sx + 14)) + 'px';
-    pop.style.top = Math.max(8, Math.min(this.map.H - h - 8, sy - h / 2)) + 'px';
+    // the card sits in the corner (like a selection readout), not next to the spot
   }
   async copy(t) { try { await navigator.clipboard.writeText(t); this.flash('Copied ' + t); } catch { this.flash(t); } }
   flash(msg) { const s = $('status'); s.textContent = msg; clearTimeout(this._ft); this._ft = setTimeout(() => { if (s.textContent === msg) s.textContent = ''; }, 2200); }
@@ -477,80 +544,7 @@ class App {
 
   // ---------- legend ----------
   renderLegend() {
-    const P = $('legendPanel'), s = this.state; P.innerHTML = '';
-    const ed = this.bedrock ? 1 : 0;
-    // goto
-    const gx = el('input', { class: 'num', type: 'number', placeholder: 'X' }), gz = el('input', { class: 'num', type: 'number', placeholder: 'Z' });
-    const go = () => { if (gx.value === '' || gz.value === '') return; const x = +gx.value, z = +gz.value; this.pin = [x, z]; this.map.setView(x, z, Math.min(this.map.lv, 1)); if (s.mode === '3d') this.build3D(false); };
-    gx.onkeydown = gz.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-    P.append(el('h3', {}, 'Go to'), el('div', { class: 'inline' }, gx, gz, el('button', { class: 'btn', onclick: go }, 'Go'), el('button', { class: 'btn', onclick: () => { this.pin = null; this.map.invalidate(); } }, 'Clear pin')));
-    this.worldInfoEl = el('div', { class: 'fine', style: 'margin-top:6px' }); P.append(this.worldInfoEl);
-    const wp = this.map.worldPts.get(this.worldKey); if (wp && wp !== 'loading') this._renderWorldInfo(wp);
-
-    if (this.bedrock) P.append(el('div', { class: 'note', html: `<b>Bedrock mode.</b> Overworld biomes and terrain use the same generator as Java 1.18+. Structure positions use Bedrock's own placement. The badge on each structure says how sure that position is (hover it for details). Spawn, strongholds and slime chunks aren't shown for Bedrock because they can't be predicted reliably yet.` }));
-
-    // structures
-    const defs = STRUCTURES.filter(d => d.dim === s.dim);
-    const h = el('h3', {}, 'Structures', el('span', { class: 'links' }, el('button', { onclick: () => { defs.forEach(d => s.structs[d.key] = true); this.renderLegend(); this.map.invalidate(); this._refresh3DMarkers(); } }, 'all'), el('button', { onclick: () => { defs.forEach(d => s.structs[d.key] = false); this.renderLegend(); this.map.invalidate(); this._refresh3DMarkers(); } }, 'none')));
-    P.append(h);
-    this.countEls = {};
-    let any = false;
-    for (const d of defs) {
-      const avail = this.structAvailable(d);
-      if (!avail) continue; any = true;
-      const cb = el('input', { type: 'checkbox' }); cb.checked = !!s.structs[d.key];
-      cb.onchange = () => { s.structs[d.key] = cb.checked; this.map.invalidate(); this._refresh3DMarkers(); };
-      const ct = el('span', { class: 'ct' }); this.countEls[d.key] = ct;
-      const conf = this.bedrock ? BEDROCK_CONFIDENCE[d.key] : null;
-      P.append(el('label', { class: 'lrow', title: conf ? CONFIDENCE_TEXT[conf] : '' }, cb, iconCanvas(d), el('span', { class: 'nm' }, d.name), conf ? el('span', { class: 'badge ' + conf }, conf) : null, ct));
-    }
-    if (!any) P.append(el('p', { class: 'fine' }, 'No structures in this dimension for this version.'));
-    const notIn = defs.filter(d => !this.structAvailable(d));
-    if (notIn.length) P.append(el('p', { class: 'fine' }, `Not in this ${this.bedrock ? 'Bedrock' : 'Java'} version: ${notIn.map(d => d.name).join(', ')}.`));
-
-    // world points
-    const pts = WORLD_POINTS.filter(p => p.dim === s.dim && !this.bedrock && s.mc >= (p.minMc || 0));
-    if (pts.length) {
-      P.append(el('h3', {}, 'Landmarks'));
-      for (const p of pts) {
-        const cb = el('input', { type: 'checkbox' }); cb.checked = !!s.points[p.key];
-        cb.onchange = () => { s.points[p.key] = cb.checked; this.map.invalidate(); this._refresh3DMarkers(); };
-        const ct = el('span', { class: 'ct' }); this.countEls[p.key] = ct;
-        P.append(el('label', { class: 'lrow' }, cb, iconCanvas(p), el('span', { class: 'nm' }, p.name), ct));
-      }
-    }
-
-    // overlays + layer
-    P.append(el('h3', {}, 'Layers'));
-    for (const o of OVERLAYS) {
-      if (o.dim != null && o.dim !== s.dim) continue;
-      if (o.key === 'slime' && this.bedrock) continue;
-      if (o.key === 'shade' && s.dim === -1) continue;
-      const cb = el('input', { type: 'checkbox' });
-      const top = DISPLAY_KEYS.includes(o.key);
-      cb.checked = top ? !!s[o.key] : !!s.overlays[o.key];
-      cb.onchange = () => {
-        if (top) {
-          s[o.key] = cb.checked;
-          try { localStorage.setItem('seedscape-display', JSON.stringify(Object.fromEntries(DISPLAY_KEYS.map(k => [k, s[k]])))); } catch { /* ignore */ }
-          if (o.key === 'terrain3d') this._updateOverhead();
-        } else s.overlays[o.key] = cb.checked;
-        this.map.invalidate();
-      };
-      const hint = o.maxBpp ? el('span', { class: 'ct' }, 'zoom in') : null;
-      P.append(el('label', { class: 'lrow' }, cb, el('span', { class: 'sw', style: `background:${o.color}` }), el('span', { class: 'nm' }, o.name), hint));
-    }
-    if (!this.bedrock && s.dim === 0 && s.mc >= 3) {
-      const cb = el('input', { type: 'checkbox' }); cb.checked = !!s.large;
-      cb.onchange = () => { s.large = cb.checked ? 1 : 0; this.applyWorld(); };
-      P.append(el('label', { class: 'lrow' }, cb, el('span', { class: 'sw', style: 'background:#6a8f4e' }), el('span', { class: 'nm' }, 'Large Biomes world')));
-    }
-
-    // biomes in view
-    P.append(el('h3', {}, 'Biomes in view', el('span', { class: 'links' }, el('button', { onclick: () => { this.map.highlight = null; this.map.invalidate(); this._renderBiomesInView(); } }, 'clear highlight'))));
-    this.biomeListEl = el('div'); P.append(this.biomeListEl);
-    P.append(el('p', { class: 'fine' }, 'Click a biome to highlight it on the map.'));
-    this._renderBiomesInView();
+    renderStructures(this); renderBiomes(this); renderFind(this); renderPins(this); renderDisplay(this); renderGoto(this);
   }
   _renderWorldInfo(r) {
     if (!this.worldInfoEl) return;
@@ -571,24 +565,7 @@ class App {
       e.textContent = v === null ? 'zoom in' : v == null ? '' : String(v);
     }
   }
-  _renderBiomesInView() {
-    if (!this.biomeListEl || !this.map) return;
-    const L = this.map.tileLevel(), ids = new Map();
-    for (const [tx, tz] of this.map.visibleTiles(L, 0)) {
-      const t = this.map.tiles.get(this.map.tileKey(L, tx, tz));
-      if (t) for (const id of t.biomes) ids.set(id, (ids.get(id) || 0) + 1);
-    }
-    const list = [...ids.keys()].filter(id => id >= 0 && id < 255).sort((a, b) => this.biomeName(a).localeCompare(this.biomeName(b)));
-    const key = list.join(',') + '|' + this.map.highlight;
-    if (key === this._lastBiomeKey) return; this._lastBiomeKey = key;
-    this.biomeListEl.innerHTML = '';
-    for (const id of list) {
-      const row = el('div', { class: 'lrow biome-row' + (this.map.highlight === id ? ' sel' : '') }, el('span', { class: 'sw', style: `background:rgb(${this.biomeColor(id).join(',')})` }), el('span', { class: 'nm' }, prettyBiome(this.biomeName(id))));
-      row.onclick = () => { this.map.highlight = this.map.highlight === id ? null : id; this.map.invalidate(); this._lastBiomeKey = null; this._renderBiomesInView(); };
-      this.biomeListEl.append(row);
-    }
-    if (!list.length) this.biomeListEl.append(el('p', { class: 'fine' }, 'Loading…'));
-  }
+  _renderBiomesInView() { markBiomesInView(this); }
 
   _updateBanner() {
     const s = this.state, b = $('banner'); let msg = '';

@@ -51,7 +51,7 @@ export const OVERLAYS = [
   { key: 'terrain3d', name: '3D terrain when zoomed in', dim: null, color: '#6a8f4e' },
 ];
 /** Display toggles kept per browser (state keys). */
-export const DISPLAY_KEYS = ['shade', 'borders', 'labels', 'terrain3d'];
+export const DISPLAY_KEYS = ['shade', 'borders', 'labels', 'terrain3d', 'shotLabel', 'dimOthers'];
 
 // Sketch / sandbox biome groups. Matching is by resource name, first match wins.
 export const BIOME_GROUPS = [

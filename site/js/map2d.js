@@ -20,7 +20,7 @@ export class Map2D {
     this.slimeCells = new Map();
     this.worldPts = new Map();
     this.masks = new Map();
-    this.highlight = null;
+    this.highlight = new Set();      // biome ids highlighted from the Biomes panel
     this.markers = [];               // screen-space markers drawn last frame
     this.dirty = true; this.wanted = new Set();
     this._bindInput();
@@ -48,6 +48,7 @@ export class Map2D {
   toScreen(wx, wz) { const b = this.bpp; return [this.W / 2 + (wx - this.cx) / b, this.H / 2 + (wz - this.cz) / b]; }
   setView(cx, cz, lv) { this.cx = cx; this.cz = cz; if (lv != null) this.lv = Math.max(MIN_LV, Math.min(MAX_LV, lv)); this.dirty = true; this.app.onViewChange(); }
   get viewBlocks() { return this.W * this.bpp; }
+  isVisible(wx, wz) { const [sx, sy] = this.toScreen(wx, wz); return sx >= 0 && sy >= 0 && sx <= this.W && sy <= this.H; }
   zoomAt(sx, sy, dl) {
     const [wx, wz] = this.toWorld(sx, sy);
     this.lv = Math.max(MIN_LV, Math.min(MAX_LV, this.lv + dl));
@@ -192,7 +193,7 @@ export class Map2D {
       const [sx, sy] = this.toScreen(tx * span, tz * span); const sz = span / b;
       if (sx > this.W || sy > this.H || sx + sz < 0 || sy + sz < 0) continue;
       const t = this.tiles.get(this.tileKey(L, tx, tz));
-      if (t) { t.t = performance.now(); ctx.drawImage(t.bmp, sx, sy, sz + 0.5, sz + 0.5); if (this.highlight != null) this._drawMask(t, this.tileKey(L, tx, tz), sx, sy, sz); }
+      if (t) { t.t = performance.now(); ctx.drawImage(t.bmp, sx, sy, sz + 0.5, sz + 0.5); if (this.highlight.size) this._drawMask(t, this.tileKey(L, tx, tz), sx, sy, sz); }
       else this._drawFallback(L, tx, tz, sx, sy, sz);
     }
     ctx.imageSmoothingEnabled = true;
@@ -204,6 +205,7 @@ export class Map2D {
       if (app.state.overlays.grid) this._drawGrid();
       if (app.state.labels && !app.overhead3D) this._drawLabels(L, vis);
       this._drawStructures();
+      app.drawMapExtras?.(o, this);
       this._drawSelection();
     } finally { this.ctx = ctx; }
     app.drawScaleBar(b);
@@ -223,14 +225,16 @@ export class Map2D {
       }
     }
     cands.sort((a, b) => b.w - a.w);
-    ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '16px "Seedscape Pixel", system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     for (const c of cands) {
       const name = this.app.prettyBiomeName(c.id); if (!name) continue;
       if (placed.some(p => Math.hypot(p.sx - c.sx, p.sy - c.sy) < (p.name === name ? 260 : 70))) continue;
       placed.push({ sx: c.sx, sy: c.sy, name });
-      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.strokeText(name, c.sx, c.sy);
-      ctx.fillStyle = '#fff'; ctx.fillText(name, c.sx, c.sy);
+      // Minecraft-style text: a hard drop shadow
+      const tx = Math.round(c.sx), ty = Math.round(c.sy);
+      ctx.fillStyle = 'rgba(30,30,30,.9)'; ctx.fillText(name, tx + 2, ty + 2);
+      ctx.fillStyle = '#fff'; ctx.fillText(name, tx, ty);
       if (placed.length > 40) break;
     }
   }
@@ -263,11 +267,16 @@ export class Map2D {
 
   _drawMask(t, key, sx, sy, sz) {
     if (!t.ids) return;
-    const mk = key + '|h' + this.highlight;
+    const dim = this.app.state.dimOthers !== false;
+    const mk = key + '|h' + [...this.highlight].sort().join(',') + (dim ? 'd' : 'l');
     let m = this.masks.get(mk);
     if (!m) {
       const c = new OffscreenCanvas(t.n, t.n), cx = c.getContext('2d'), im = cx.createImageData(t.n, t.n);
-      for (let i = 0; i < t.ids.length; i++) if (t.ids[i] !== this.highlight) im.data[i * 4 + 3] = 170;
+      // dim the rest, or (with dimming off) lighten the highlighted biomes
+      for (let i = 0; i < t.ids.length; i++) {
+        const on = this.highlight.has(t.ids[i]);
+        if (dim ? !on : on) { const o = i * 4; if (!dim) { im.data[o] = im.data[o + 1] = im.data[o + 2] = 255; im.data[o + 3] = 90; } else im.data[o + 3] = 170; }
+      }
       cx.putImageData(im, 0, 0); m = c; this.masks.set(mk, m);
       if (this.masks.size > 400) this.masks.delete(this.masks.keys().next().value);
     }
@@ -324,7 +333,7 @@ export class Map2D {
     const app = this.app, s = app.state, b = this.bpp, ctx = this.ctx;
     this.markers = [];
     const counts = {}, hidden = [];
-    if (app.structuresAllowed()) {
+    if (app.structuresAllowed() && s.showStructs !== false) {
       for (const def of STRUCTURES) {
         if (def.dim !== s.dim || !s.structs[def.key] || !app.structAvailable(def)) continue;
         if (b > def.maxBpp) { counts[def.key] = null; hidden.push(def.name); continue; }
