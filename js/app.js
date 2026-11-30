@@ -1,7 +1,7 @@
 // Seedscape main controller: state, UI wiring, legend, hover/popup, URL sync.
 import { Engine } from './engine.js';
 import { Map2D, drawIcon } from './map2d.js';
-import { DIMENSIONS, STRUCTURES, WORLD_POINTS, OVERLAYS, prettyBiome, prettyVersion, BEDROCK_CONFIDENCE, CONFIDENCE_TEXT } from './data.js';
+import { DIMENSIONS, STRUCTURES, WORLD_POINTS, OVERLAYS, DISPLAY_KEYS, prettyBiome, prettyVersion, BEDROCK_CONFIDENCE, CONFIDENCE_TEXT } from './data.js';
 import { initFinder } from './finder.js';
 import { initSandbox } from './sandbox.js';
 import { initMobile } from './mobile.js';
@@ -40,10 +40,11 @@ class App {
   constructor() {
     this.engine = new Engine();
     this.state = {
-      seed: '0', edition: 'java', mc: 0, dim: 0, large: 0, y: 63, shade: true, mode: '2d', style3d: 'game',
+      seed: '0', edition: 'java', mc: 0, dim: 0, large: 0, y: 63, shade: false, borders: true, labels: true, terrain3d: true, mode: '2d', style3d: 'game',
       overlays: { slime: false, grid: false }, structs: {}, points: { spawn: true, stronghold: true, gateway_ring: true },
     };
     for (const s of STRUCTURES) this.state.structs[s.key] = !s.off;
+    try { const d = JSON.parse(localStorage.getItem('seedscape-display') || '{}'); for (const k of DISPLAY_KEYS) if (typeof d[k] === 'boolean') this.state[k] = d[k]; } catch { /* private mode */ }
     this.ready = false; this.pin = null; this.selected = null;
     this.dimDef = DIMENSIONS[0];
   }
@@ -83,6 +84,7 @@ class App {
   structAvailable(def) { return (this.meta.avail[this.bedrock ? 1 : 0][this.state.mc] || []).includes(def.t); }
   structuresAllowed() { return true; }
   biomeColor(id) { return this.colorById.get(id) || [30, 30, 30]; }
+  prettyBiomeName(id) { return id == null || id === 255 ? '' : prettyBiome(this.biomeName(id)); }
   biomeName(id) { const b = this.biomeById.get(id); if (!b) return id == null ? '—' : `Biome ${id}`; return this.state.mc < 16 && this.meta.legacy[id] ? this.meta.legacy[id] : b.name; }
   versionsFor(edition) { return this.meta.versions.filter(v => edition !== 'bedrock' || v.mc >= this.mc118); }
   dimsFor() { const mc = this.state.mc; return DIMENSIONS.filter(d => d.id === 0 || d.id === -1 || mc >= 3); }
@@ -103,6 +105,7 @@ class App {
     this._syncHash();
     if (s.mode === '3d') this.setMode('3d');
     this.finder?.onWorldChange(); this.sandbox?.onWorldChange();
+    this._syncYUI(); this._updateOverhead();
   }
 
   setSeed(seed, text) { this.state.seed = seed; this.state.seedText = text ?? seed; this.sheet?.collapse(); document.activeElement?.blur?.(); this.applyWorld(); }
@@ -225,7 +228,105 @@ class App {
       this.game?.setActive(false); this.game?.renderer.domElement.classList.add('hidden');
       this._ensure3D().then(() => { this.view3d.renderer.domElement.classList.remove('hidden'); this.view3d.setActive(true); if (!this.view3d.patches?.length || this._3dKey !== this.worldKey) this.build3D(false); });
     } else { this.view3d?.setActive(false); this.game?.setActive(false); }
+    $('ylevel').classList.toggle('hidden', mode !== '2d');
     this._syncHash();
+    this._updateOverhead();
+  }
+
+  // ---------- zooming into 3D: the map turns into the real terrain seen from above ----------
+  _updateOverhead() {
+    const s = this.state, m = this.map;
+    if (!m || !this.ready || !m.W) return;
+    const T0 = 320, FULL = 230, PREP = 1100;
+    const w = m.viewBlocks, allowed = s.terrain3d && s.mode === '2d';
+    const mt = $('meter3d');
+    if (allowed && w > T0) {
+      mt.classList.remove('hidden');
+      $('meter3dT').textContent = `3D in ${Math.round(w - T0).toLocaleString()} blocks`;
+      $('meter3dB').style.width = (100 * Math.max(0.02, Math.min(1, Math.log(130000 / w) / Math.log(130000 / T0)))) + '%';
+    } else mt.classList.add('hidden');
+    if (!allowed || w > PREP) { this._setOverhead(false); return; }
+    if (!this.game) { if (!this._ohGame) { this._ohGame = true; this._ensureGame().then(() => { this._ohGame = false; this._updateOverhead(); }); } return; }
+    if (!this.game.ready) {
+      if (!this._ohInit) {
+        this._ohInit = true; this.set3DNote('Getting 3D ready… the map keeps working meanwhile');
+        this.game.init().then(ok => {
+          this._ohInit = false; this.set3DNote('');
+          if (!ok) { s.terrain3d = false; this.flash("Couldn't load Minecraft's data for 3D (offline?)"); this.renderLegend(); return; }
+          this._updateOverhead();
+        });
+      }
+      return;
+    }
+    this.game.syncWorld();
+    if (w <= T0) {
+      this._setOverhead(true);
+      this.game.setOverheadOpacity(Math.max(0, Math.min(1, (T0 - w) / (T0 - FULL))));
+      if (this.game.cutY !== this._yCut()) this.game.setCut(this._yCut());
+    } else this._setOverhead(false);
+  }
+  _setOverhead(on) {
+    if (!this.game) return;
+    if (on) this.game.setOverhead($('view2d'), this.map.cv); else this.game.setOverhead(null);
+    if (this.overhead3D !== on) { this.overhead3D = on; this.map.invalidate(); }
+    $('compass').classList.toggle('hidden', !on);
+  }
+  set3DNote(t) { const s = $('status'); if (t) { s.textContent = t; this._note = t; } else if (s.textContent === this._note) s.textContent = ''; }
+
+  // ---------- Y level: slices the 3D terrain and picks the biome layer ----------
+  _yCut() { const v = +$('yRange').value; return v >= 320 ? null : v; }
+  _syncYUI() {
+    const r = $('yRange'), s = this.state; if (!r) return;
+    const [lo, hi] = s.dim === -1 ? [0, 128] : s.dim === 1 ? [0, 256] : [-64, 320];
+    r.min = lo; r.max = 320;
+    if (+r.value < lo) r.value = 320;
+    this._showY();
+  }
+  _showY() {
+    const c = this._yCut();
+    $('yVal').textContent = c == null ? 'Top' : String(c);
+    $('yPill').classList.toggle('hidden', c == null || this.state.mode !== '2d');
+    if (c != null) $('yPillT').textContent = `You're at Y ${c}`;
+  }
+  _applyY() {
+    const s = this.state, c = this._yCut();
+    this._showY();
+    // the 2D map shows biomes at this height (cave biomes underground) where the version has them
+    if (s.dim === 0 && s.mc >= this.mc118) {
+      const y = c == null ? 63 : Math.min(63, Math.round(c / 4) * 4);
+      if (y !== s.y) { s.y = y; this.map.invalidate(); this._syncHash(); }
+    }
+    if (this.game && this.overhead3D) this.game.setCut(c);
+  }
+
+  /** Save the current view as a picture (map, 3D layer and icons). */
+  screenshot() {
+    const m = this.map, c = document.createElement('canvas');
+    c.width = m.cv.width; c.height = m.cv.height;
+    const x = c.getContext('2d');
+    x.drawImage(m.cv, 0, 0);
+    if (this.overhead3D && this.game) {
+      const g = this.game; g.renderer.render(g.scene, g.camera);
+      x.globalAlpha = +g.canvas.style.opacity || 1; x.drawImage(g.canvas, 0, 0, c.width, c.height); x.globalAlpha = 1;
+    }
+    x.drawImage(m.ov, 0, 0);
+    x.setTransform(m.dpr, 0, 0, m.dpr, 0, 0);
+    const s = this.state, label = `Seed ${s.seedText ?? s.seed} · X ${Math.round(m.cx)} · Z ${Math.round(m.cz)}`;
+    x.font = '600 13px system-ui, sans-serif'; x.textBaseline = 'bottom';
+    const tw = x.measureText(label).width;
+    x.fillStyle = 'rgba(10,15,20,.75)'; x.fillRect(8, m.H - 30, tw + 16, 22);
+    x.fillStyle = '#fff'; x.fillText(label, 16, m.H - 12);
+    c.toBlob(b => {
+      if (!b) return;
+      const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+      a.download = `seedscape-${s.seedText ?? s.seed}-${Math.round(m.cx)}_${Math.round(m.cz)}.png`;
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }, 'image/png');
+  }
+  onHiddenStructures(names) {
+    const n = $('zoomNote');
+    const t = !names.length ? '' : names.length <= 2 ? `Zoom in to see ${names.join(' and ')}` : `Zoom in to see ${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+    if (n.textContent !== t) { n.textContent = t; n.classList.toggle('hidden', !t); }
   }
 
   // ---------- 3D ----------
@@ -266,7 +367,14 @@ class App {
   _bindStage() {
     $('zoomIn').onclick = () => this.map.zoomAt(this.map.W / 2, this.map.H / 2, -1);
     $('zoomOut').onclick = () => this.map.zoomAt(this.map.W / 2, this.map.H / 2, 1);
-    $('zoomHome').onclick = () => this.map.setView(0, 0);
+    $('zoomHome').onclick = () => { this.map.setView(0, 0, 1); this.hidePopup(); };
+    $('shotBtn').onclick = () => this.screenshot();
+    $('fullBtn').onclick = () => { if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => {}); };
+    $('compass').onclick = () => this.flash('North is always up on the map');
+    const yr = $('yRange');
+    yr.oninput = () => this._showY();
+    yr.onchange = () => this._applyY();
+    $('ySurface').onclick = () => { yr.value = 320; this._applyY(); };
     window.addEventListener('keydown', (e) => {
       if (e.target.closest('input, select, textarea') || this.state.mode !== '2d') return;
       const step = 120 * this.map.bpp;
@@ -278,6 +386,7 @@ class App {
       else if (k === 'ArrowUp') this.map.setView(this.map.cx, this.map.cz - step);
       else if (k === 'ArrowDown') this.map.setView(this.map.cx, this.map.cz + step);
       else if (k === 'Escape') this.hidePopup();
+      else if (k === 'Enter') this.onClick(this.map.pick(this.map.W / 2, this.map.H / 2));
       else return;
       e.preventDefault();
     });
@@ -286,6 +395,7 @@ class App {
 
   onViewChange() {
     clearTimeout(this._vt); this._vt = setTimeout(() => this._syncHash(), 400);
+    this._updateOverhead();
     if (this.selected) this._placePopup();
     clearTimeout(this._bt); this._bt = setTimeout(() => this._renderBiomesInView(), 250);
   }
@@ -299,7 +409,8 @@ class App {
   onHover(p) {
     const tt = $('tooltip');
     if (!p) { tt.classList.add('hidden'); return; }
-    $('coords').textContent = this._coordText(p.wx, p.wz);
+    const gy = this.overhead3D ? this.game?.surfaceAt(p.wx, p.wz) : null;
+    $('coords').textContent = this._coordText(p.wx, p.wz, gy != null ? gy + 1 : null);
     if (p.marker) {
       const m = p.marker, zombie = m.extra && m.def.key === 'village' ? ' (zombie)' : '';
       tt.innerHTML = `<b>${m.def.name}${zombie}</b><div class="m">${m.x}, ${m.z}</div>`;
@@ -416,8 +527,16 @@ class App {
       if (o.key === 'slime' && this.bedrock) continue;
       if (o.key === 'shade' && s.dim === -1) continue;
       const cb = el('input', { type: 'checkbox' });
-      cb.checked = o.key === 'shade' ? s.shade : !!s.overlays[o.key];
-      cb.onchange = () => { if (o.key === 'shade') s.shade = cb.checked; else s.overlays[o.key] = cb.checked; this.map.invalidate(); };
+      const top = DISPLAY_KEYS.includes(o.key);
+      cb.checked = top ? !!s[o.key] : !!s.overlays[o.key];
+      cb.onchange = () => {
+        if (top) {
+          s[o.key] = cb.checked;
+          try { localStorage.setItem('seedscape-display', JSON.stringify(Object.fromEntries(DISPLAY_KEYS.map(k => [k, s[k]])))); } catch { /* ignore */ }
+          if (o.key === 'terrain3d') this._updateOverhead();
+        } else s.overlays[o.key] = cb.checked;
+        this.map.invalidate();
+      };
       const hint = o.maxBpp ? el('span', { class: 'ct' }, 'zoom in') : null;
       P.append(el('label', { class: 'lrow' }, cb, el('span', { class: 'sw', style: `background:${o.color}` }), el('span', { class: 'nm' }, o.name), hint));
     }
@@ -425,13 +544,6 @@ class App {
       const cb = el('input', { type: 'checkbox' }); cb.checked = !!s.large;
       cb.onchange = () => { s.large = cb.checked ? 1 : 0; this.applyWorld(); };
       P.append(el('label', { class: 'lrow' }, cb, el('span', { class: 'sw', style: 'background:#6a8f4e' }), el('span', { class: 'nm' }, 'Large Biomes world')));
-    }
-    if (s.dim === 0 && s.mc >= this.mc118) {
-      const val = el('b', {}, String(s.y));
-      const r = el('input', { type: 'range', min: -64, max: 320, step: 4, value: s.y });
-      r.oninput = () => { val.textContent = r.value; };
-      r.onchange = () => { s.y = +r.value; this.applyWorld({ keepView: true }); };
-      P.append(el('div', { class: 'field' }, el('label', {}, 'Biome layer at Y = ', val, ' (cave biomes show up below about Y 0)'), r));
     }
 
     // biomes in view
@@ -525,7 +637,7 @@ class App {
       <h4>On phones</h4>
       <p>Drag the panel's handle up or down, or tap a tab to open it. Tap a structure or any spot for coordinates, a /tp command and a 3D view. You can add Seedscape to your home screen: it then works offline and opens full-screen. Seed searches pause when you switch apps, to save battery.</p>
       <h4>Controls</h4>
-      <p>Drag to pan, scroll or pinch to zoom, double-click to zoom in (<kbd>Shift</kbd> to zoom out). Arrow keys pan and <kbd>+</kbd> / <kbd>−</kbd> zoom. Keep zooming in past the closest level to fly into the 3D world at that spot. In the game-world 3D view, click to look around and use <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly. <kbd>M</kbd> returns to the map. In the relief view, drag to orbit, right-drag to pan, scroll to zoom.</p>
+      <p>Drag to pan, scroll or pinch to zoom, double-click to zoom in (<kbd>Shift</kbd> to zoom out). A flick keeps the map gliding. Arrow keys pan, <kbd>+</kbd> / <kbd>−</kbd> zoom and <kbd>Enter</kbd> selects the centre. Zoom in close and the map turns into the real 3D terrain seen from above (the meter shows how far there is to go); the Y slider then slices it to show caves and buried structures, and lower down picks cave biomes on the map. The 3D button flies into the world. In the game-world 3D view, click to look around and use <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly. <kbd>M</kbd> returns to the map. In the relief view, drag to orbit, right-drag to pan, scroll to zoom.</p>
       <p class="fine">Not affiliated with Mojang or Microsoft. "Minecraft" is a trademark of Mojang Synergies AB.</p></div>`;
   }
 }

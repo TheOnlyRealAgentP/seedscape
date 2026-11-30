@@ -1,5 +1,5 @@
 // Offline cache: app shell is cache-first (versioned); the page itself is network-first.
-const VERSION = 'seedscape-v9';
+const VERSION = 'seedscape-v10';
 const SHELL = [
   './', 'index.html', 'css/style.css', 'seedmap.wasm', 'engine.wasm', 'manifest.webmanifest',
   'js/app.js', 'js/engine.js', 'js/worker.js', 'js/map2d.js', 'js/data.js', 'js/perf.js', 'js/mobile.js',
