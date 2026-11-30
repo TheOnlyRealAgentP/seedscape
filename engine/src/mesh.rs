@@ -111,6 +111,7 @@ impl<'a> BlockAccess for Access<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn build(d: &Data, reg: &mut Registry, models: &mut Models, kinds: &mut Kinds, structs: &mut Structures, world: &mut World, cx: i32, cz: i32, cut: Option<i32>, pieces: &[Value]) -> Output {
     let mut ch = world.fill(cx, cz);
+    crate::features::apply(d, reg, world, &mut ch);
     let (bx, bz) = (cx * 16, cz * 16);
     let (min_y, top) = (ch.min_y, ch.top());
     let top = if world.kind == Kind::Nether { top.min(128) } else { top };

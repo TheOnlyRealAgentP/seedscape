@@ -34,6 +34,11 @@ pub struct Data {
     pub rows: u32,
     pub tints: HashMap<String, Tint>,
     pub nbt: HashMap<String, Vec<u8>>,
+    pub placed: HashMap<String, Value>,
+    pub features: HashMap<String, Value>,
+    pub providers: HashMap<String, Value>,
+    /// Biome (short name) -> placed feature ids per decoration step.
+    pub biome_features: HashMap<String, Vec<Vec<String>>>,
 }
 
 fn map_of(v: &Value, k: &str) -> HashMap<String, Value> {
@@ -57,6 +62,15 @@ impl Data {
         d.processors = map_of(&v, "processor_list");
         d.blockstates = map_of(&v, "blockstates");
         d.models = map_of(&v, "models");
+        d.placed = map_of(&v, "placed_feature");
+        d.features = map_of(&v, "feature");
+        d.providers = map_of(&v, "block_state_provider");
+        if let Some(b) = v.get("biome_features").and_then(|x| x.as_object()) {
+            for (k, steps) in b {
+                let l: Vec<Vec<String>> = steps.as_array().map(|a| a.iter().map(|s| s.as_array().map(|x| x.iter().filter_map(|y| y.as_str()).map(|y| crate::blocks::ns(y)).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+                d.biome_features.insert(k.trim_start_matches("minecraft:").to_string(), l);
+            }
+        }
         if let Some(a) = v.get("atlas") {
             d.tex = a.get("tex").and_then(|x| x.as_object()).map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_u64().unwrap_or(0) as u16)).collect()).unwrap_or_default();
             d.alpha = a.get("alpha").and_then(|x| x.as_array()).map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();

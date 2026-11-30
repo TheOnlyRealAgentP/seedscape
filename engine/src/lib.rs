@@ -8,6 +8,7 @@ pub mod biome_tables;
 pub mod blocks;
 pub mod data;
 pub mod density;
+pub mod features;
 pub mod mesh;
 pub mod models;
 pub mod noise;

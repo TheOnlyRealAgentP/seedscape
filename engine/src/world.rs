@@ -62,6 +62,7 @@ pub struct World {
     pub sea: i32,
     pub default_block: u16,
     pub quart_cache: HashMap<(i32, i32, i32), i32>,
+    pub deco: crate::features::Cache,
 }
 
 fn ns(s: &str) -> String {
@@ -79,6 +80,8 @@ impl World {
         let sea = ns_json.get("sea_level").and_then(|x| x.as_i64()).unwrap_or(63) as i32;
         let default_block = reg.from_json(ns_json.get("default_block").unwrap_or(&Value::String("minecraft:stone".into())));
         let default_fluid = reg.from_json(ns_json.get("default_fluid").unwrap_or(&Value::String("minecraft:water".into())));
+        // 26.x writes the fluid as a bare name: use the engine's water/lava states (level 0)
+        let default_fluid = match reg.name(default_fluid) { "minecraft:water" => crate::blocks::WATER, "minecraft:lava" => LAVA, _ => default_fluid };
         let pos = world_positional(seed, legacy);
         let mut b = Builder::new(&data.dfs, &data.noises, pos, seed, legacy);
         let router = ns_json.get("noise_router").cloned().unwrap_or(Value::Null);
@@ -122,6 +125,7 @@ impl World {
         Ok(World {
             kind, seed, st, final_density, chunk_surface, aq_dfs, aquifer: Aquifer::new(aq_on, aq_rand), glob, mats,
             biomes: BiomeSource::new(kind, climate, seed), min_y, height, sea, default_block, quart_cache: HashMap::new(), g,
+            deco: crate::features::Cache::new(),
         })
     }
 
@@ -160,15 +164,37 @@ impl World {
 
     /// Noise terrain + aquifers for an 18x18 column area, then material rules on the inner 16x16.
     pub fn fill(&mut self, cx: i32, cz: i32) -> Chunk {
-        let (x0, z0) = (cx * 16, cz * 16);
+        self.fill_range(cx, cz, self.min_y, self.min_y + self.height, true)
+    }
+
+    /// The y range decoration needs for a chunk: in the overworld, from a little below the
+    /// preliminary surface to well above it; elsewhere the whole height.
+    pub fn band(&mut self, cx: i32, cz: i32) -> (i32, i32) {
         let top = self.min_y + self.height;
-        let mut ch = Chunk { cx, cz, min_y: self.min_y, height: self.height, blocks: vec![AIR; (A * self.height) as usize] };
-        self.g.set_volume(&mut self.st, x0 - 1, self.min_y, z0 - 1, x0 + 16, top - 1, z0 + 16);
-        self.aquifer.begin(&self.g, &mut self.st, &self.aq_dfs, x0 - 1, z0 - 1, x0 + 16, z0 + 16);
-        for lz in -1..=16 {
-            for lx in -1..=16 {
+        if self.kind != Kind::Overworld {
+            return (self.min_y, if self.kind == Kind::Nether { top.min(128) } else { top });
+        }
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for (dx, dz) in [(0, 0), (15, 0), (0, 15), (15, 15), (8, 8)] {
+            let p = self.g.eval(&mut self.st, self.chunk_surface, cx * 16 + dx, 0, cz * 16 + dz) as i32;
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        ((lo - 20).max(self.min_y), (hi + 56).max(self.sea + 8).min(top))
+    }
+
+    /// `fill` restricted to y in [y0, y1), with or without the 1-block border.
+    pub fn fill_range(&mut self, cx: i32, cz: i32, y0: i32, y1: i32, border: bool) -> Chunk {
+        let (b0, b1) = if border { (-1, 16) } else { (0, 15) };
+        let (x0, z0) = (cx * 16, cz * 16);
+        let top = y1;
+        let mut ch = Chunk { cx, cz, min_y: y0, height: y1 - y0, blocks: vec![AIR; (A * (y1 - y0)) as usize] };
+        self.g.set_volume(&mut self.st, x0 + b0, y0, z0 + b0, x0 + b1, top - 1, z0 + b1);
+        self.aquifer.begin(&self.g, &mut self.st, &self.aq_dfs, x0 + b0, z0 + b0, x0 + b1, z0 + b1);
+        for lz in b0..=b1 {
+            for lx in b0..=b1 {
                 let (x, z) = (x0 + lx, z0 + lz);
-                for y in (self.min_y..top).rev() {
+                for y in (y0..top).rev() {
                     let d = self.g.eval(&mut self.st, self.final_density, x, y, z);
                     let b = match self.aquifer.substance(&self.g, &mut self.st, &self.aq_dfs, &self.glob, x, y, z, d) {
                         None => self.default_block,

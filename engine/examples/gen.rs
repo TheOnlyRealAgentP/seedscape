@@ -25,7 +25,7 @@ fn main() {
     let mut files = vec![];
     walk(root, root, &mut files);
     let mut cats: Map<String, Value> = Map::new();
-    for k in ["density_function", "noise", "noise_settings", "material_rule", "material_condition", "template_pool", "structure", "structure_set", "processor_list", "tags_biome", "tags_block", "blockstates", "models"] {
+    for k in ["density_function", "noise", "noise_settings", "material_rule", "material_condition", "template_pool", "structure", "structure_set", "processor_list", "tags_biome", "tags_block", "blockstates", "models", "placed_feature", "feature", "block_state_provider", "biome_features"] {
         cats.insert(k.into(), json!({}));
     }
     let mut nbt = vec![];
@@ -45,6 +45,11 @@ fn main() {
         } else if let Some(r) = stem.strip_prefix("assets/minecraft/models/") {
             ("models".into(), r.to_string())
         } else { continue };
+        if cat == "biome" {
+            let v: Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap_or(Value::Null);
+            cats.get_mut("biome_features").unwrap().as_object_mut().unwrap().insert(id.clone(), v.get("features").cloned().unwrap_or(Value::Null));
+            continue;
+        }
         if let Some(m) = cats.get_mut(&cat).and_then(|v| v.as_object_mut()) {
             let v: Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap_or(Value::Null);
             m.insert(id, v);
